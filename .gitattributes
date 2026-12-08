@@ -1,0 +1,6 @@
+# Same line endings on every teammate's machine and in Linux CI/Docker
+* text=auto eol=lf
+*.jpg binary
+*.png binary
+*.pt binary
+*.pth binary

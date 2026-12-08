@@ -1,12 +1,16 @@
-# What the app needs to serve the model (the Docker image installs only this file).
-# On Linux/Docker, install CPU-only torch first:
-#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-torch
-torchvision
-ultralytics
-pillow
-numpy
-mlflow
-fastapi
-uvicorn[standard]
-python-multipart
+# What the app needs to SERVE the model. The Docker image installs only this file.
+# Pinned versions: every build installs the same thing (twelve-factor II, dependencies).
+#
+# torch/torchvision: the Dockerfile installs the small CPU-only build first, from
+#   https://download.pytorch.org/whl/cpu  (the default build includes CUDA, ~2 GB more)
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.216
+pillow==13.0.0
+numpy==2.5.5
+pandas==3.1.1
+mlflow-skinny==3.18.0      # client only: talk to the registry and load models, no server/UI
+fastapi==0.165.0
+uvicorn==0.54.0
+python-multipart==0.0.34   # FastAPI needs it for file uploads
+pyyaml==6.0.3

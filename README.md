@@ -1,0 +1,86 @@
+# Tajweed rule detection: ML in production
+
+Upload a Quran page image and the app finds the places where one of 8 Tajweed rules
+(Noon Sakinah, Tanween and Meem Sakinah rules) applies, and names each rule in English and Arabic.
+
+- **Live app:** _TODO: production URL_
+- **Sample inputs:** [`samples/`](samples/) (3 pages from the held-out test split). Open the app and click *Sample 1–3*, or:
+  ```bash
+  curl -F "file=@samples/page_2.jpg" https://<prod-url>/predict
+  curl https://<prod-url>/model-info
+  ```
+
+## How it works
+
+```
+page image ──► YOLO11s (finds rule boxes) ──► crop each box ──► CNN (names the rule) ──► boxes + rules + scores
+```
+
+Both models are packaged as **one MLflow model** (`tajweed-pipeline`, a pyfunc). The app does not
+contain the model: at startup it asks the MLflow registry which version has the alias **`champion`**,
+loads that exact version, and reports it in the page header, in every `/predict` response and at `/model-info`.
+
+| Endpoint | Purpose |
+| :-- | :-- |
+| `GET /` | Web page: upload or pick a sample, see the boxes |
+| `POST /predict` | Image upload → detections + `model_version` |
+| `GET /model-info` | Loaded model name, alias, version, run id, tags |
+| `GET /health` | Liveness: the process is up |
+| `GET /ready` | Readiness: 200 only after the champion is loaded **and** a warm-up prediction worked |
+| `POST /admin/reload` | Re-resolve `champion` and swap models if the new one works (bearer `ADMIN_TOKEN`) |
+
+## Repository layout
+
+| Path | Content |
+| :-- | :-- |
+| `src/tajweed/` | Shared code: labels, CNNs, preprocessing, YOLO+CNN pipeline, MLflow pyfunc, registry loader |
+| `app/` | FastAPI app and web page |
+| `ml/` | Registration, promotion rule (`decide.py`), and later data prep, training, evaluation |
+| `tests/` | Pytest suite, runs on a temporary MLflow registry with small test models |
+| `scripts/` | `smoke_test.py` (CI, staging, prod), local check scripts |
+| `params.yaml` | Quality gates (metric, floor, minimum improvement) |
+| `.github/workflows/` | CI/CD and continuous training workflows |
+
+## Branch flow
+
+```
+feature/<name> ──PR──► dev ──PR──► staging ──PR──► main
+```
+
+- Work happens on short-lived `feature/*` branches created **from `dev`**.
+- Every change reaches `dev` through a **reviewed pull request** (1 approval from a teammate).
+- Integrated changes are promoted `dev` → `staging` → `main`, also by pull request.
+- `dev`, `staging` and `main` are **protected**: no direct pushes, a PR is required, and the
+  checks `lint`, `test` and `docker-smoke` must pass before merging.
+
+## Workflows and their triggers
+
+| Workflow | Trigger | What it does |
+| :-- | :-- | :-- |
+| `ci.yml` | Pull request into `dev`, `staging` or `main` | `lint` (ruff), `test` (pytest), `docker-smoke` (build the image, start it with a test model from a throw-away MLflow registry, run `scripts/smoke_test.py`) |
+| `staging.yml` | Push (merge) to `staging` | _TODO (Part 2):_ build the release candidate image, run it in Actions against the shared registry, smoke test with a real prediction |
+| `deploy.yml` | Push (merge) to `main` | _TODO (Part 2):_ push the image tagged with the commit SHA, deploy it, wait for `/ready`, smoke test the live URL and check the champion version |
+| `ct.yml` | Manual (`workflow_dispatch`, input: dataset version) | _TODO (Part 3):_ validate data, evaluate the champion, retrain, compare, promote or keep, reload and verify |
+| `rollback.yml` | Manual (`workflow_dispatch`, input: model version) | _TODO (Part 3):_ move `champion` to an earlier approved version, reload, verify |
+
+## Run locally
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-dev.txt
+pip install --no-deps -e .               # makes `import tajweed` work everywhere
+
+python -m pytest -q                      # tests
+ruff check .                             # lint
+
+# the app (needs a registry with a champion; see ml/register_model.py)
+uvicorn app.main:app --port 8000
+```
+
+With Docker (the registry URL and credentials are given at runtime, never baked into the image):
+
+```bash
+docker build -t tajweed .
+docker run -p 8000:8000 -e MLFLOW_TRACKING_URI=<registry-url> -e MODEL_NAME=tajweed-pipeline tajweed
+python scripts/smoke_test.py http://127.0.0.1:8000
+```

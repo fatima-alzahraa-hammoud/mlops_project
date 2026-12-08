@@ -1,0 +1,42 @@
+# Only the Dockerfile's COPY lines need: requirements.txt, pyproject.toml, src/, app/, samples/
+# Everything else stays out of the build context and the image.
+
+# Git, CI, editors
+.git
+.github
+.gitignore
+.vscode
+.idea
+
+# Data and models (DVC and MLflow hold them, never the image)
+data
+.dvc
+*.dvc
+dvc.yaml
+dvc.lock
+mlruns
+mlartifacts
+mlflow.db
+*.pt
+*.pth
+*.onnx
+*.ipynb
+
+# Development files
+tests
+ml
+scripts
+docs
+requirements-dev.txt
+params.yaml
+*.md
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.pyc
+.venv
+venv
+
+# Secrets
+.env
+*.env
