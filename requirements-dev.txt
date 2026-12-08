@@ -1,6 +1,6 @@
-# Development and CI only (not in the Docker image)
+# Development and CI only (never in the Docker image)
 -r requirements.txt
+mlflow==3.18.0     # full MLflow: local server/UI and the sqlite registry used by the tests
 pytest
 httpx
 ruff
-pyyaml
