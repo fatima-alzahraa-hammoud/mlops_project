@@ -47,6 +47,7 @@ jobs:
         run: |
           pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-dev.txt
+          pip install --no-deps -e .   # our package, so `import tajweed` works in every script
       - name: Pytest (uses a temporary test registry, no network)
         run: python -m pytest -q
 
@@ -64,6 +65,7 @@ jobs:
         run: |
           pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-dev.txt
+          pip install --no-deps -e .   # our package, so `import tajweed` works in every script
 
       # A throw-away MLflow server stands in for DagsHub: the container talks to
       # it over HTTP, exactly as production talks to the shared registry.

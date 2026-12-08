@@ -68,12 +68,13 @@ feature/<name> ──PR──► dev ──PR──► staging ──PR──►
 ```bash
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
+pip install --no-deps -e .               # makes `import tajweed` work everywhere
 
 python -m pytest -q                      # tests
 ruff check .                             # lint
 
 # the app (needs a registry with a champion; see ml/register_model.py)
-PYTHONPATH="src:." uvicorn app.main:app --port 8000
+uvicorn app.main:app --port 8000
 ```
 
 With Docker (the registry URL and credentials are given at runtime, never baked into the image):
