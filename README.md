@@ -75,7 +75,7 @@ feature/<name> ──PR──► dev ──PR──► staging ──PR──►
 | Workflow | Trigger | What it does |
 | :-- | :-- | :-- |
 | `ci.yml` | Pull request into `dev`, `staging` or `main` | `lint` (ruff), `test` (pytest), `docker-smoke` (build the image, start it with a test model from a throw-away MLflow registry, run `scripts/smoke_test.py`) |
-| `staging.yml` | Push (merge) to `staging` | _TODO (Part 2):_ build the release candidate image, run it in Actions against the shared registry, smoke test with a real prediction |
+| `staging.yml` | Push (merge) to `staging`, or manual run | Build the release candidate image, push it to GHCR as `ghcr.io/fatima-alzahraa-hammoud/mlops_project:sha-<commit>` (and `:staging`), start it in Actions with the DagsHub secrets, and run `scripts/smoke_test.py --expect-champion tajweed-pipeline`: a real prediction that must be served by the version the registry's `champion` alias points to |
 | `deploy.yml` | Push (merge) to `main` | _TODO (Part 2):_ push the image tagged with the commit SHA, deploy it, wait for `/ready`, smoke test the live URL and check the champion version |
 | `ct.yml` | Manual (`workflow_dispatch`, input: dataset version) | _TODO (Part 3):_ validate data, evaluate the champion, retrain, compare, promote or keep, reload and verify |
 | `rollback.yml` | Manual (`workflow_dispatch`, input: model version) | _TODO (Part 3):_ move `champion` to an earlier approved version, reload, verify |
