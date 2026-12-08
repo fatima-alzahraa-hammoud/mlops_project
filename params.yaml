@@ -1,0 +1,7 @@
+# Quality gates, fixed BEFORE any candidate is evaluated (the brief requires this).
+# Changing them is a code change: it goes through a reviewed pull request.
+gates:
+  metric: macro_f1          # primary metric, measured on the held-out evaluation patches
+  higher_is_better: true    # F1: 1.0 is perfect
+  quality_floor: 0.90       # a model below this is never approved
+  min_improvement: 0.005    # a candidate must beat the champion by at least this much

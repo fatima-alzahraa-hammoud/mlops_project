@@ -1,0 +1,12 @@
+# What the app needs to serve the model (the Docker image installs only this file).
+# On Linux/Docker, install CPU-only torch first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+torch
+torchvision
+ultralytics
+pillow
+numpy
+mlflow
+fastapi
+uvicorn[standard]
+python-multipart

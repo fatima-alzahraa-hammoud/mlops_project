@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tajweed"
+version = "0.1.0"
+description = "Find and name 8 Tajweed rules on Quran page images (YOLO + CNN)"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+# Known, harmless warnings from libraries (and MLflow's input-example hint).
+# Silenced one by one, so a NEW warning still shows up.
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+    "ignore:The ``noload`` loader strategy is deprecated",
+    "ignore:codecs.open\\(\\) is deprecated:DeprecationWarning",
+    "ignore:.*An input example was not provided:UserWarning",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# E/W style, F real errors (unused names...), I import order, B likely bugs, UP modern syntax
+select = ["E", "W", "F", "I", "B", "UP"]
+# B008: `File(...)` in arguments is how FastAPI declares uploads, not a bug
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tajweed", "app", "ml", "helpers"]

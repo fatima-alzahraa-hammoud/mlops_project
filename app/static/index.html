@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tajweed rule detection</title>
+<style>
+  :root { --ink: #1d2433; --muted: #5d6677; --line: #dde1e8; --bg: #f6f7f9; --accent: #1f6f5c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: #fff; border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex;
+           align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  h1 { font-size: 18px; margin: 0; }
+  .status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #c9a227; display: inline-block; }
+  .dot.ready { background: #2e9e5b; } .dot.failed { background: #c8432b; }
+  main { max-width: 1150px; margin: 0 auto; padding: 20px 24px; display: grid; grid-template-columns: 1fr 360px; gap: 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  button, .file-label { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+  .file-label { background: var(--accent); color: #fff; border-color: var(--accent); }
+  input[type=file] { display: none; }
+  canvas { width: 100%; height: auto; border-radius: 6px; background: #eceef2; display: block; }
+  .empty { color: var(--muted); padding: 60px 0; text-align: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+  .ar { direction: rtl; font-size: 16px; color: var(--muted); display: block; }
+  .score { text-align: right; font-variant-numeric: tabular-nums; }
+  .meta { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .error { color: #c8432b; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tajweed rule detection</h1>
+  <div class="status"><span id="dot" class="dot"></span><span id="status">Checking the model…</span></div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="controls">
+      <label class="file-label">Upload a page <input id="file" type="file" accept="image/jpeg,image/png"></label>
+      <span style="color:var(--muted)">or try a sample:</span>
+      <span id="samples"></span>
+    </div>
+    <div id="empty" class="empty">Upload a Quran page image (JPEG or PNG) to find the Tajweed rules on it.</div>
+    <canvas id="canvas" hidden></canvas>
+  </section>
+
+  <aside class="card">
+    <h2>Rules found</h2>
+    <div id="results" style="color:var(--muted)">Nothing yet.</div>
+    <div id="meta" class="meta"></div>
+  </aside>
+</main>
+
+<script>
+const COLORS = {
+  Idgham_Bighunnah: "#1f77b4", Idgham_Bilaghunnah: "#ff7f0e", Idgham_Mimi: "#2ca02c", Ikhfa: "#d62728",
+  Ikhfa_Syafawi: "#9467bd", Iqlab: "#8c564b", Izhar: "#e377c2", Izhar_Syafawi: "#17becf",
+};
+const $ = (id) => document.getElementById(id);
+
+async function refreshStatus() {
+  try {
+    const r = await fetch("/ready");
+    const body = await r.json();
+    $("dot").className = "dot " + (r.ok ? "ready" : body.status === "failed" ? "failed" : "");
+    $("status").textContent = r.ok
+      ? `Model ${body.model_name} · version ${body.model_version} (${body.alias})`
+      : body.status === "failed" ? `Model failed to load: ${body.error}` : "Loading the model…";
+    if (!r.ok) setTimeout(refreshStatus, 2000);
+  } catch { $("status").textContent = "Server not reachable"; setTimeout(refreshStatus, 3000); }
+}
+
+async function loadSamples() {
+  const { samples } = await (await fetch("/samples")).json();
+  $("samples").innerHTML = "";
+  samples.forEach((name, i) => {
+    const b = document.createElement("button");
+    b.textContent = `Sample ${i + 1}`;
+    b.onclick = async () => run(await (await fetch(`/samples/${encodeURIComponent(name)}`)).blob());
+    $("samples").appendChild(b);
+  });
+}
+
+async function run(blob) {
+  $("results").textContent = "Finding rules…";
+  $("meta").textContent = "";
+  const img = await createImageBitmap(blob);
+  const form = new FormData();
+  form.append("file", blob, "page");
+  const r = await fetch("/predict", { method: "POST", body: form });
+  const body = await r.json();
+  if (!r.ok) { $("results").innerHTML = `<span class="error">${body.detail}</span>`; return; }
+  draw(img, body.detections);
+  list(body.detections);
+  $("meta").textContent = `${body.n_detections} rules · model version ${body.model_version} · ${body.latency_ms} ms`;
+}
+
+function draw(img, detections) {
+  const c = $("canvas"), ctx = c.getContext("2d");
+  c.width = img.width; c.height = img.height;
+  ctx.drawImage(img, 0, 0);
+  const lw = Math.max(2, img.width / 320);
+  detections.forEach((d) => {
+    const [x1, y1, x2, y2] = d.box;
+    ctx.strokeStyle = COLORS[d.rule]; ctx.lineWidth = lw;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  });
+  $("empty").hidden = true; c.hidden = false;
+}
+
+function list(detections) {
+  if (detections.length === 0) { $("results").textContent = "No rules found on this page."; return; }
+  const rows = [...detections].sort((a, b) => b.score - a.score).map((d) => `
+    <tr><td><span class="swatch" style="background:${COLORS[d.rule]}"></span>${d.rule.replaceAll("_", " ")}
+        <span class="ar">${d.arabic_name}</span></td>
+        <td class="score">${(100 * d.score).toFixed(0)}%</td></tr>`);
+  $("results").innerHTML = `<table>${rows.join("")}</table>`;
+}
+
+$("file").onchange = (e) => e.target.files[0] && run(e.target.files[0]);
+refreshStatus();
+loadSamples();
+</script>
+</body>
+</html>
