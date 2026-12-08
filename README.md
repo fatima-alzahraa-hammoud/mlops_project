@@ -29,6 +29,23 @@ loads that exact version, and reports it in the page header, in every `/predict`
 | `GET /ready` | Readiness: 200 only after the champion is loaded **and** a warm-up prediction worked |
 | `POST /admin/reload` | Re-resolve `champion` and swap models if the new one works (bearer `ADMIN_TOKEN`) |
 
+## Shared model registry (MLflow on DagsHub)
+
+- Tracking server and Model Registry: https://dagshub.com/fatima-alzahraa-hammoud/mlops_project (Experiments and Models tabs)
+- Tracking URI: `https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow`
+- Registered model: `tajweed-pipeline`. The app serves the version with alias **`champion`**.
+- Version 1 = YOLO11s detector + A0 CNN (`net`), dataset `aide500-v27`.
+
+Access: ask the DagsHub repo owner to add you as a collaborator, then use your own DagsHub username
+and token. Set them as environment variables, never in a file in Git (see `.env.example`):
+
+    $env:MLFLOW_TRACKING_URI      = "https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow"
+    $env:MLFLOW_TRACKING_USERNAME = "<your DagsHub username>"
+    $env:MLFLOW_TRACKING_PASSWORD = "<your DagsHub token>"
+
+GitHub Actions reads the same three values from the repository secrets of the same names.
+CI tests do not use DagsHub: they run a temporary registry with a small test model.
+
 ## Repository layout
 
 | Path | Content |
