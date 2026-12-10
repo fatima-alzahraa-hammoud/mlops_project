@@ -32,7 +32,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from app.model_service import ModelService
 
@@ -118,14 +118,7 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
                 # decode every pixel now: verify() only reads the header, so a cut-off
                 # JPEG would pass it and then crash inside the model with a 500
                 img.load()
-        except HTTPException:
-            raise  # our own clear messages (format, size) pass through unchanged
-        except Exception:
-            # ANY failure to open or decode an upload is the client's bad file, not a
-            # server error. Not only PIL's own errors: ultralytics replaces Image.open
-            # with a version that tries to import an optional HEIF plugin for unknown
-            # files and raises ModuleNotFoundError when it is missing (found in Docker).
-            log.info("rejected an upload that is not a valid image", exc_info=True)
+        except (UnidentifiedImageError, OSError, SyntaxError):
             raise HTTPException(400, "the file is not a valid image") from None
 
         start = time.time()

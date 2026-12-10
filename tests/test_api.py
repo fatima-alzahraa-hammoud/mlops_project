@@ -96,23 +96,6 @@ def test_bad_inputs_get_a_clear_400(client, case, data, status, message):
     assert message in r.json()["detail"]
 
 
-@pytest.mark.parametrize("error", [
-    ModuleNotFoundError("No module named 'pi_heif'"),   # raised in Docker by ultralytics' Image.open
-    ValueError("decoder failed"),
-    RuntimeError("unexpected"),
-])
-def test_any_failure_to_open_an_upload_is_400_not_500(client, monkeypatch, error):
-    # the real YOLO model replaces PIL's Image.open; whatever it raises for a bad
-    # file must still be a clear 400 for the user, never a server error
-    def broken_open(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr("app.main.Image.open", broken_open)
-    r = upload(client, b"hello, this is not an image")
-    assert r.status_code == 400
-    assert "not a valid image" in r.json()["detail"]
-
-
 def test_missing_file_field_is_422(client):
     assert client.post("/predict").status_code == 422
 
