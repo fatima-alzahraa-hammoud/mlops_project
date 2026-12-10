@@ -1,0 +1,110 @@
+# Staging: validate the release candidate after a merge into `staging`.
+#
+# Builds the production image for the merged commit, tags it with the commit
+# SHA, pushes it to GitHub Container Registry, then starts that exact image in
+# Actions against the SHARED registry (DagsHub) and runs the smoke test with a
+# real prediction. The served version must equal the current `champion`.
+#
+# A container started and tested by Actions is the staging environment
+# (the brief allows this; no hosted staging service).
+name: Staging
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch: {}        # re-run by hand from the Actions tab
+
+concurrency:
+  group: staging
+  cancel-in-progress: false    # never cancel a release check halfway
+
+permissions:
+  contents: read
+  packages: write              # push the image to ghcr.io
+
+env:
+  PYTHON_VERSION: "3.14"
+  MODEL_NAME: tajweed-pipeline
+  MODEL_ALIAS: champion
+
+jobs:
+  release-candidate:
+    name: release-candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name (lowercase, tagged with the commit SHA)
+        id: image
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=$repo:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "staging_tag=$repo:staging" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the release candidate image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          load: false
+          tags: |
+            ${{ steps.image.outputs.sha_tag }}
+            ${{ steps.image.outputs.staging_tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the release candidate against the shared registry
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+        run: |
+          if [ -z "$MLFLOW_TRACKING_URI" ]; then
+            echo "::error::Repository secrets MLFLOW_TRACKING_URI/USERNAME/PASSWORD are not set"; exit 1
+          fi
+          # credentials are passed at runtime as env vars, never baked into the image
+          docker run -d --name app --network host \
+            -e MLFLOW_TRACKING_URI -e MLFLOW_TRACKING_USERNAME -e MLFLOW_TRACKING_PASSWORD \
+            -e MODEL_NAME="$MODEL_NAME" -e MODEL_ALIAS="$MODEL_ALIAS" -e PORT=8000 \
+            "${{ steps.image.outputs.sha_tag }}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the MLflow client (to look up the current champion)
+        run: pip install mlflow-skinny==3.18.0
+
+      - name: Smoke test with a real prediction and the champion version
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+        run: |
+          python scripts/smoke_test.py http://127.0.0.1:8000 \
+            --expect-champion "$MODEL_NAME" --min-detections 1 --timeout 300
+
+      - name: Summary
+        if: always()
+        run: |
+          info=$(curl -sf http://127.0.0.1:8000/model-info || echo '{}')
+          {
+            echo "### Staging release candidate"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Image: \`${{ steps.image.outputs.sha_tag }}\`"
+            echo "- Model served (from /model-info): \`${info}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: docker logs app || true
