@@ -56,8 +56,17 @@ fi
 # Two trusted subjects: pushes to main, and jobs that use the GitHub
 # environment "production" (deploy.yml does; GitHub then signs the token with
 # the environment instead of the branch).
+# GitHub now signs tokens with the owner and repo numeric IDs in the subject:
+# repo:<owner>@<owner_id>/<repo>@<repo_id>:...  (the old name-only form is kept too).
+# Azure compares subjects exactly, so a missing format fails with AADSTS700213.
+OWNER="${GITHUB_REPO%%/*}"; REPO="${GITHUB_REPO#*/}"
+OWNER_ID="$(curl -s "https://api.github.com/users/${OWNER}" | python -c "import json,sys; print(json.load(sys.stdin)['id'])")"
+REPO_ID="$(curl -s "https://api.github.com/repos/${GITHUB_REPO}" | python -c "import json,sys; print(json.load(sys.stdin)['id'])")"
+REPO_WITH_IDS="${OWNER}@${OWNER_ID}/${REPO}@${REPO_ID}"
 for pair in "github-main=repo:${GITHUB_REPO}:ref:refs/heads/main" \
-            "github-production=repo:${GITHUB_REPO}:environment:production"; do
+            "github-production=repo:${GITHUB_REPO}:environment:production" \
+            "github-main-ids=repo:${REPO_WITH_IDS}:ref:refs/heads/main" \
+            "github-production-ids=repo:${REPO_WITH_IDS}:environment:production"; do
   cred="${pair%%=*}"; subject="${pair#*=}"
   if ! az identity federated-credential show --name "$cred" --identity-name "$IDENTITY" \
        --resource-group "$RG" --output none 2>/dev/null; then
