@@ -1,0 +1,107 @@
+# CI: runs on every pull request into dev, staging or main.
+# The three jobs below are the REQUIRED status checks in branch protection:
+# a PR cannot be merged unless lint, test and docker-smoke all pass.
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, staging, main]
+  workflow_dispatch: {}
+
+# a new push to the same PR cancels the older, now useless run
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install ruff
+      - name: Ruff (style, import order, likely bugs)
+        run: ruff check --output-format=github .
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install (CPU-only torch)
+        run: |
+          pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .   # our package, so `import tajweed` works in every script
+      - name: Pytest (uses a temporary test registry, no network)
+        run: python -m pytest -q
+
+  docker-smoke:
+    name: docker-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install (to run a test registry and register a test model)
+        run: |
+          pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .   # our package, so `import tajweed` works in every script
+
+      # A throw-away MLflow server stands in for DagsHub: the container talks to
+      # it over HTTP, exactly as production talks to the shared registry.
+      - name: Start a test MLflow registry
+        run: |
+          mlflow server --backend-store-uri sqlite:///ci-mlflow.db --artifacts-destination ./ci-artifacts \
+            --host 127.0.0.1 --port 5000 > mlflow-server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:5000/health && break; sleep 1; done
+      - name: Register the test model as champion
+        env:
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        run: python ml/register_model.py --test-model --name tajweed-ci --alias champion
+
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true                       # keep it in the local Docker, do not push
+          tags: tajweed:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the container with the test model
+        run: |
+          docker run -d --name app --network host \
+            -e MLFLOW_TRACKING_URI=http://127.0.0.1:5000 \
+            -e MODEL_NAME=tajweed-ci -e MODEL_ALIAS=champion -e PORT=8000 \
+            tajweed:${{ github.sha }}
+      - name: Smoke test the container
+        run: python scripts/smoke_test.py http://127.0.0.1:8000 --expect-version 1 --timeout 180
+      - name: Image size
+        run: docker image ls tajweed:${{ github.sha }} --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+      - name: Logs (on failure)
+        if: failure()
+        run: |
+          docker logs app || true
+          cat mlflow-server.log || true
