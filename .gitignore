@@ -28,3 +28,6 @@ mlartifacts/
 .ipynb_checkpoints/
 Thumbs.db
 .DS_Store
+
+# rendered Azure app definition (setup.sh)
+deploy/azure/.rendered-*.yaml
