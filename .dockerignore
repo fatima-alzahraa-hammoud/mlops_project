@@ -23,6 +23,7 @@ mlflow.db
 *.ipynb
 
 # Development files
+deploy
 tests
 ml
 scripts
