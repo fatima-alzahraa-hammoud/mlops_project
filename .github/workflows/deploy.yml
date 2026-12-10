@@ -1,0 +1,161 @@
+# Production deploy: runs on every merge into `main`.
+#
+#   1. build the production image for the merged commit and push it to GHCR,
+#      tagged sha-<commit> (the image is identified by its commit)
+#   2. log in to Azure with OIDC (no stored password) as the managed identity
+#      created by deploy/azure/setup.sh, allowed only for this repo on main
+#   3. sync the app secrets from the GitHub secrets, then roll out a new
+#      revision of the Azure Container App with that exact image
+#   4. wait until the new revision is healthy: Azure only sends it traffic
+#      once /ready answers 200 (champion loaded + warm-up prediction OK)
+#   5. smoke test the LIVE URL: real prediction, and the served version must
+#      equal the version the registry's `champion` alias points to
+#
+# If the new revision never becomes ready, Azure keeps serving the previous
+# one and this workflow fails (see DEPLOYMENT.md).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}        # redeploy the current main by hand
+
+concurrency:
+  group: production
+  cancel-in-progress: false    # never stop a deploy halfway
+
+permissions:
+  contents: read
+  packages: write              # push the image to ghcr.io
+  id-token: write              # OIDC token for the Azure login
+
+env:
+  PYTHON_VERSION: "3.14"
+  RESOURCE_GROUP: tajweed-rg
+  APP_NAME: tajweed-app
+  MODEL_NAME: tajweed-pipeline
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.live.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name (tagged with the commit SHA)
+        id: image
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "sha_tag=$repo:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "prod_tag=$repo:production" >> "$GITHUB_OUTPUT"
+          echo "suffix=c${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      # ---------- build ----------
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.sha_tag }}
+            ${{ steps.image.outputs.prod_tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha       # same layers as the image verified in staging
+          cache-to: type=gha,mode=max
+
+      # ---------- deploy ----------
+      - name: Azure login (OIDC, no stored password)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sync the app secrets from GitHub
+        env:
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+          args=("mlflow-password=$MLFLOW_TRACKING_PASSWORD")
+          if [ -n "$ADMIN_TOKEN" ]; then args+=("admin-token=$ADMIN_TOKEN"); fi
+          az containerapp secret set -n "$APP_NAME" -g "$RESOURCE_GROUP" --secrets "${args[@]}" --output none
+
+      - name: Roll out a new revision with the commit's image
+        id: rollout
+        run: |
+          az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+            --image "${{ steps.image.outputs.sha_tag }}" \
+            --revision-suffix "${{ steps.image.outputs.suffix }}" --output none
+          echo "revision=${APP_NAME}--${{ steps.image.outputs.suffix }}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait until the new revision is healthy (max 10 min)
+        run: |
+          rev="${{ steps.rollout.outputs.revision }}"
+          for i in $(seq 1 60); do
+            state=$(az containerapp revision show -n "$APP_NAME" -g "$RESOURCE_GROUP" --revision "$rev" \
+                      --query "[properties.healthState, properties.runningState]" -o tsv | tr '\n' ' ')
+            echo "[$i] $rev: $state"
+            case "$state" in
+              Healthy*) exit 0 ;;
+              Unhealthy*|*Failed*) break ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Revision $rev did not become healthy. Azure keeps serving the previous revision."
+          az containerapp logs show -n "$APP_NAME" -g "$RESOURCE_GROUP" --revision "$rev" --tail 60 --format text || true
+          exit 1
+
+      - name: Live URL
+        id: live
+        run: |
+          fqdn=$(az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+                   --query properties.configuration.ingress.fqdn -o tsv)
+          echo "url=https://$fqdn" >> "$GITHUB_OUTPUT"
+
+      # ---------- verify the live service ----------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the MLflow client (to look up the current champion)
+        run: pip install mlflow-skinny==3.18.0
+
+      - name: Smoke test the live URL (real prediction + champion version)
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+        run: |
+          python scripts/smoke_test.py "${{ steps.live.outputs.url }}" \
+            --expect-champion "$MODEL_NAME" --min-detections 1 --timeout 300
+
+      - name: Check the live revision runs this commit's image
+        run: |
+          live_image=$(az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+                         --query "properties.template.containers[0].image" -o tsv)
+          echo "live image: $live_image"
+          test "$live_image" = "${{ steps.image.outputs.sha_tag }}"
+
+      - name: Summary
+        if: always()
+        run: |
+          info=$(curl -sf "${{ steps.live.outputs.url }}/model-info" || echo '{}')
+          {
+            echo "### Production deploy"
+            echo "- URL: ${{ steps.live.outputs.url }}"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Image: \`${{ steps.image.outputs.sha_tag }}\`"
+            echo "- Revision: \`${{ steps.rollout.outputs.revision }}\`"
+            echo "- Model served: \`${info}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
