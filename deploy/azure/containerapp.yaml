@@ -1,0 +1,71 @@
+# Azure Container App definition for the production service (template).
+# deploy/azure/setup.sh fills in ${LOCATION}, ${ENV_ID} and ${IMAGE}.
+#
+# - No model and no credentials in the image: the app downloads the MLflow
+#   "champion" from DagsHub at startup, using the secrets below.
+# - Secrets start as placeholders; the deploy workflow sets the real values
+#   from the GitHub repository secrets on every deploy.
+# - Probes: traffic only reaches a replica once /ready says the champion is
+#   loaded and a warm-up prediction worked.
+location: ${LOCATION}
+name: tajweed-app
+type: Microsoft.App/containerApps
+properties:
+  managedEnvironmentId: ${ENV_ID}
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: true          # public HTTPS URL
+      targetPort: 8000
+      transport: auto
+      allowInsecure: false    # HTTP is redirected to HTTPS
+    secrets:
+      - name: mlflow-password
+        value: set-by-deploy
+      - name: admin-token
+        value: set-by-deploy
+  template:
+    containers:
+      - name: tajweed
+        image: ${IMAGE}
+        resources:
+          cpu: 1.0
+          memory: 2Gi         # PyTorch + YOLO + CNN need ~1.5 GB
+        env:
+          - name: PORT
+            value: "8000"
+          - name: MLFLOW_TRACKING_URI
+            value: https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow
+          - name: MLFLOW_TRACKING_USERNAME
+            value: fatima-alzahraa-hammoud
+          - name: MLFLOW_TRACKING_PASSWORD
+            secretRef: mlflow-password
+          - name: MODEL_NAME
+            value: tajweed-pipeline
+          - name: MODEL_ALIAS
+            value: champion
+          - name: ADMIN_TOKEN
+            secretRef: admin-token
+        probes:
+          - type: Startup       # allow up to ~5 min for the first model download
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 30
+          - type: Readiness     # no traffic until the champion can predict
+            httpGet:
+              path: /ready
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 3
+          - type: Liveness      # restart a hung process
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 30
+            failureThreshold: 3
+    scale:
+      minReplicas: 1            # always warm for the grader's URL
+      maxReplicas: 1

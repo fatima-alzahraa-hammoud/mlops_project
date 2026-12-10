@@ -3,7 +3,7 @@
 Upload a Quran page image and the app finds the places where one of 8 Tajweed rules
 (Noon Sakinah, Tanween and Meem Sakinah rules) applies, and names each rule in English and Arabic.
 
-- **Live app:** _TODO: production URL_
+- **Live app:** https://tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io (Azure Container Apps, France Central)
 - **Sample inputs:** [`samples/`](samples/) (3 pages from the held-out test split). Open the app and click *Sample 1–3*, or:
   ```bash
   curl -F "file=@samples/page_2.jpg" https://<prod-url>/predict
@@ -76,7 +76,7 @@ feature/<name> ──PR──► dev ──PR──► staging ──PR──►
 | :-- | :-- | :-- |
 | `ci.yml` | Pull request into `dev`, `staging` or `main` | `lint` (ruff), `test` (pytest), `docker-smoke` (build the image, start it with a test model from a throw-away MLflow registry, run `scripts/smoke_test.py`) |
 | `staging.yml` | Push (merge) to `staging`, or manual run | Build the release candidate image, push it to GHCR as `ghcr.io/fatima-alzahraa-hammoud/mlops_project:sha-<commit>` (and `:staging`), start it in Actions with the DagsHub secrets, and run `scripts/smoke_test.py --expect-champion tajweed-pipeline`: a real prediction that must be served by the version the registry's `champion` alias points to |
-| `deploy.yml` | Push (merge) to `main` | _TODO (Part 2):_ push the image tagged with the commit SHA, deploy it, wait for `/ready`, smoke test the live URL and check the champion version |
+| `deploy.yml` | Push (merge) to `main`, or manual run | Build the image for the merged commit and push it to GHCR as `:sha-<commit>`, log in to Azure with OIDC (managed identity, no stored password), sync the app secrets, roll out a new revision of the Azure Container App `tajweed-app` with that image, wait until it is healthy (`/ready`), then smoke test the **live URL**: a real prediction served by the version the registry's `champion` alias points to |
 | `ct.yml` | Manual (`workflow_dispatch`, input: dataset version) | _TODO (Part 3):_ validate data, evaluate the champion, retrain, compare, promote or keep, reload and verify |
 | `rollback.yml` | Manual (`workflow_dispatch`, input: model version) | _TODO (Part 3):_ move `champion` to an earlier approved version, reload, verify |
 
