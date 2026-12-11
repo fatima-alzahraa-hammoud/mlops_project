@@ -34,7 +34,7 @@ loads that exact version, and reports it in the page header, in every `/predict`
 - Tracking server and Model Registry: https://dagshub.com/fatima-alzahraa-hammoud/mlops_project (Experiments and Models tabs)
 - Tracking URI: `https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow`
 - Registered model: `tajweed-pipeline`. The app serves the version with alias **`champion`**.
-- Version 1 = YOLO11s detector + A0 CNN (`net`), dataset `aide500-v27`.
+- Version 1 = YOLO11s detector + A0 CNN (`net`), dataset `aide500-v27`, registered on 2026-12-08 from commit `5c7adf8`.
 
 Access: ask the DagsHub repo owner to add you as a collaborator, then use your own DagsHub username
 and token. Set them as environment variables, never in a file in Git (see `.env.example`):
