@@ -7,3 +7,4 @@ ruff
 dvc[azure]>=3.55   # data versions (old DVC 1.x does not run on Python 3.14)
 scikit-learn       # metrics for training/evaluation (ml/train.py, ml/evaluate.py)
 matplotlib         # confusion matrix image
+playwright>=1.50   # end-to-end test (tests/test_user_journey.py); browser: playwright install chromium

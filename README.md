@@ -74,11 +74,29 @@ feature/<name> ──PR──► dev ──PR──► staging ──PR──►
 
 | Workflow | Trigger | What it does |
 | :-- | :-- | :-- |
-| `ci.yml` | Pull request into `dev`, `staging` or `main` | `lint` (ruff), `test` (pytest), `docker-smoke` (build the image, start it with a test model from a throw-away MLflow registry, run `scripts/smoke_test.py`) |
+| `ci.yml` | Pull request into `dev`, `staging` or `main` | `lint` (ruff), `test` (unit tests, then integration tests), `docker-smoke` (build the image, start it with a test model from a throw-away MLflow registry, run `scripts/smoke_test.py`, then the end-to-end browser test against the same container). See [Testing](#testing) |
 | `staging.yml` | Push (merge) to `staging`, or manual run | Build the release candidate image, push it to GHCR as `ghcr.io/fatima-alzahraa-hammoud/mlops_project:sha-<commit>` (and `:staging`), start it in Actions with the DagsHub secrets, and run `scripts/smoke_test.py --expect-champion tajweed-pipeline`: a real prediction that must be served by the version the registry's `champion` alias points to |
 | `deploy.yml` | Push (merge) to `main`, or manual run | Build the image for the merged commit and push it to GHCR as `:sha-<commit>`, log in to Azure with OIDC (managed identity, no stored password), sync the app secrets, roll out a new revision of the Azure Container App `tajweed-app` with that image, wait until it is healthy (`/ready`), then smoke test the **live URL**: a real prediction served by the version the registry's `champion` alias points to |
 | `ct.yml` | Manual (`workflow_dispatch`; inputs: dataset version `v1`/`v2`, epochs, model name) | Continuous training (`ml/ct.py`): pull the DVC version from Azure and validate it (any error stops the run), score the champion (a champion not trained on one of our dataset versions is not a valid reference: first release), decide whether to train, train a candidate, apply the gates (floor 0.90, +0.005), promote it (`approved=true`, alias `champion`) or keep the champion and log why; when promoted, reload the live app, wait for the new version and smoke test it, and move the alias back if that fails |
 | `rollback.yml` | Manual (`workflow_dispatch`; inputs: version, reason) | Move `champion` to an earlier **approved** version (`ml/rollback.py`; unapproved versions are refused), reload the live app, wait for that version and smoke test it with a real prediction; undo the rollback if that check fails. See `DEPLOYMENT.md` |
+
+## Testing
+
+Each layer catches a different kind of problem, from the cheapest check to the most realistic one.
+Every test has exactly one layer (`tests/conftest.py`, `LAYERS`), so `-m unit` and `-m integration`
+together run the whole suite.
+
+| Layer | What it checks | Files | Runs in | Trigger |
+| :-- | :-- | :-- | :-- | :-- |
+| Lint (static analysis) | The code without running it: style, import order, unused names, likely bugs (ruff) | the whole repo | `ci.yml` → `lint` | every PR |
+| Unit | One function alone, no registry, app or network: labels, preprocessing, CNN shapes, the YOLO+CNN pipeline with a fake detector, the promotion / retraining / detector rules, the data contract, metrics | `test_core.py`, `test_promotion.py`, `test_data_validation.py`, parts of `test_train_evaluate.py` and `test_train_yolo.py` | `ci.yml` → `test` (`pytest -m unit`) | every PR |
+| Integration | Real parts together on a temporary MLflow registry with small test models: the API, loading by alias, readiness, reload, the CT decision flow, rollback, training + registration | `test_api.py`, `test_model_loading.py`, `test_ct.py`, `test_rollback.py`, the rest of `test_train_evaluate.py` and `test_train_yolo.py` | `ci.yml` → `test` (`pytest -m integration`) | every PR |
+| Smoke | The running container or site: `/health`, `/ready`, the served version, a real `/predict`, a bad upload refused | `scripts/smoke_test.py` | `ci.yml` (container), `staging.yml` (release candidate), `deploy.yml` (live URL), `ct.yml` and `rollback.yml` (after a model change) | every PR, release, deploy, model change |
+| End-to-end | A real browser uses the web page like a person: model version shown, a sample page gives boxes and Arabic rule names, a non-image upload shows the error, no JavaScript error | `test_user_journey.py` | `ci.yml` → `docker-smoke` (`pytest -m e2e`, against the built container) | every PR |
+
+The end-to-end test found two bugs the other layers could not see: a non-image upload crashed the
+page's JavaScript (the error message never appeared), and the empty picture area showed as a grey box
+before any upload.
 
 ## Run locally
 
@@ -87,7 +105,8 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
 pip install --no-deps -e .               # makes `import tajweed` work everywhere
 
-python -m pytest -q                      # tests
+python -m pytest -q                      # unit + integration tests
+python -m pytest -q -m e2e               # end-to-end (browser): pip install playwright; playwright install chromium
 ruff check .                             # lint
 
 # the app (needs a registry with a champion; see ml/register_model.py)

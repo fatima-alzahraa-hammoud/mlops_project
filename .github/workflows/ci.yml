@@ -1,6 +1,10 @@
 # CI: runs on every pull request into dev, staging or main.
 # The three jobs below are the REQUIRED status checks in branch protection:
 # a PR cannot be merged unless lint, test and docker-smoke all pass.
+#   lint          static analysis (ruff): reads the code without running it
+#   test          unit tests, then integration tests (temporary MLflow registry)
+#   docker-smoke  builds the production image, then a smoke test (API) and an
+#                 end-to-end test (a real browser on the web page) against it
 name: CI
 
 on:
@@ -48,8 +52,12 @@ jobs:
           pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements-dev.txt
           pip install --no-deps -e .   # our package, so `import tajweed` works in every script
-      - name: Pytest (uses a temporary test registry, no network)
-        run: python -m pytest -q
+      # two layers, two steps: the log shows which layer failed (tests/conftest.py gives
+      # every test exactly one layer, so together they run all of them)
+      - name: Unit tests (one function alone, no registry)
+        run: python -m pytest -q -m unit
+      - name: Integration tests (app + temporary test registry + model, no network)
+        run: python -m pytest -q -m integration
 
   docker-smoke:
     name: docker-smoke
@@ -97,6 +105,13 @@ jobs:
             tajweed:${{ github.sha }}
       - name: Smoke test the container
         run: python scripts/smoke_test.py http://127.0.0.1:8000 --expect-version 1 --timeout 180
+      # end-to-end: a real browser uses the web page served by the same container
+      - name: Install the browser for the end-to-end test
+        run: python -m playwright install --with-deps chromium
+      - name: End-to-end test (browser on the container's web page)
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8000
+        run: python -m pytest -q -m e2e
       - name: Image size
         run: docker image ls tajweed:${{ github.sha }} --format '{{.Repository}}:{{.Tag}} {{.Size}}'
 

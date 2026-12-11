@@ -7,6 +7,7 @@
 <style>
   :root { --ink: #1d2433; --muted: #5d6677; --line: #dde1e8; --bg: #f6f7f9; --accent: #1f6f5c; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }   /* "display: block" rules must not show hidden elements */
   body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
   header { background: #fff; border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex;
            align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
@@ -90,15 +91,28 @@ async function loadSamples() {
 async function run(blob) {
   $("results").textContent = "Finding rules…";
   $("meta").textContent = "";
-  const img = await createImageBitmap(blob);
-  const form = new FormData();
-  form.append("file", blob, "page");
-  const r = await fetch("/predict", { method: "POST", body: form });
-  const body = await r.json();
-  if (!r.ok) { $("results").innerHTML = `<span class="error">${body.detail}</span>`; return; }
-  draw(img, body.detections);
-  list(body.detections);
-  $("meta").textContent = `${body.n_detections} rules · model version ${body.model_version} · ${body.latency_ms} ms`;
+  try {
+    // the server checks the file first: a file that is not a picture gets its error message
+    const form = new FormData();
+    form.append("file", blob, "page");
+    const r = await fetch("/predict", { method: "POST", body: form });
+    const body = await r.json();
+    if (!r.ok) { showError(body.detail || `Error ${r.status}`); return; }
+    const img = await createImageBitmap(blob);
+    draw(img, body.detections);
+    list(body.detections);
+    $("meta").textContent = `${body.n_detections} rules · model version ${body.model_version} · ${body.latency_ms} ms`;
+  } catch (e) {
+    showError(`Something went wrong: ${e.message}`);
+  }
+}
+
+function showError(message) {
+  const span = document.createElement("span");
+  span.className = "error";
+  span.textContent = message;                 // text, not HTML
+  $("results").replaceChildren(span);
+  $("canvas").hidden = true; $("empty").hidden = false;
 }
 
 function draw(img, detections) {
