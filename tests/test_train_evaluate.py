@@ -107,6 +107,7 @@ def test_run_logs_everything_and_registers_a_candidate(registry, pages, tmp_path
     v = client.get_model_version(name, s["registered_version"])
     assert v.tags["approved"] == "false"
     assert v.tags["training_run_id"] == s["run_id"]
+    assert v.run_id == s["run_id"]                     # ONE run holds the metrics and the model
     assert v.aliases == []
     assert r.data.tags["registered_version"] == s["registered_version"]
     assert (tmp_path / "out" / "metrics.json").exists()
@@ -120,6 +121,15 @@ def test_registered_version_scores_like_the_trained_model(registry, pages, tmp_p
     X, y = load_split(pages, "test")
     assert config["architecture"] == "net"
     assert evaluate_classifier(model, X, y)["macro_f1"] == pytest.approx(s["test_macro_f1"])
+
+
+def test_one_run_per_training_when_registering(registry, pages, tmp_path):
+    experiment_runs = lambda: MlflowClient().search_runs(  # noqa: E731
+        [MlflowClient().get_experiment_by_name(TEST_EXPERIMENT).experiment_id])
+    before = len(experiment_runs())
+    run(pages, epochs=1, batch_size=8, experiment=TEST_EXPERIMENT, register=True,
+        fixed_detector=True, model_name="tajweed-one-run-test", output_dir=tmp_path / "out")
+    assert len(experiment_runs()) == before + 1          # no separate "register-net" run
 
 
 def test_register_without_yolo_weights_is_refused(registry, pages, tmp_path):

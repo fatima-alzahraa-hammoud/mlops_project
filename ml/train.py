@@ -15,7 +15,8 @@ Steps:
        metrics per epoch: train_loss, train_accuracy, valid_loss, valid_macro_f1, valid_accuracy
                final: best_epoch, test_macro_f1 (primary), test_accuracy, test_f1_<rule>
        files   classifier.pth, metrics.json, classification_report.json, confusion_matrix.png
-  6. with --register: a new tajweed-pipeline version (YOLO + this CNN) tagged approved=false.
+  6. with --register: the model (YOLO + this CNN) is logged in the SAME run and registered as a
+     new tajweed-pipeline version tagged approved=false.
      Training only makes a CANDIDATE: only the promotion step (CT) approves it and moves champion.
 
 Writes <output-dir>/metrics.json (also read by the CT workflow).
@@ -148,6 +149,8 @@ def run(data: Path, arch="net", epochs=15, lr=1e-3, weight_decay=1e-4, batch_siz
 
     fixed_detector=True registers the trained CNN with the fake test detector instead of YOLO
     (tests and CI smoke runs, where the YOLO weights are not available)."""
+    if register and not (yolo_weights or fixed_detector):
+        raise ValueError("--register needs --yolo-weights (the fixed YOLO detector)")
     identity = dataset_identity(data)
     mlflow.set_experiment(experiment)
     out = Path(output_dir) if output_dir else Path(tempfile.mkdtemp(prefix="train_"))
@@ -175,25 +178,21 @@ def run(data: Path, arch="net", epochs=15, lr=1e-3, weight_decay=1e-4, batch_siz
         summary = {"run_id": active.info.run_id, **params, **metrics, "counts": result["counts"],
                    "confusion_matrix": test["confusion_matrix"], "registered_version": None}
         (out / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        if register:                   # inside the training run: ONE run holds metrics AND model
+            version = register_pipeline(model_name, arch, test_model=fixed_detector,
+                                        yolo_path=str(yolo_weights) if yolo_weights else None,
+                                        cnn_path=str(out / "classifier.pth"),
+                                        dataset_version=identity["dataset_version"],
+                                        experiment=experiment, approved=False)
+            client = MlflowClient()
+            for key, value in {"training_run_id": active.info.run_id, "dvc_md5": identity["dvc_md5"],
+                               "test_macro_f1": f"{test['macro_f1']:.4f}"}.items():
+                client.set_model_version_tag(model_name, version, key, value)
+            mlflow.set_tag("registered_version", version)
+            summary["registered_version"] = version
+            (out / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         for name in ("classifier.pth", "confusion_matrix.png", "classification_report.json", "metrics.json"):
             mlflow.log_artifact(str(out / name))
-        run_id = active.info.run_id
-
-    if register:                       # after the training run: register_pipeline opens its own run
-        if not (yolo_weights or fixed_detector):
-            raise ValueError("--register needs --yolo-weights (the fixed YOLO detector)")
-        version = register_pipeline(model_name, arch, test_model=fixed_detector,
-                                    yolo_path=str(yolo_weights) if yolo_weights else None,
-                                    cnn_path=str(out / "classifier.pth"),
-                                    dataset_version=identity["dataset_version"],
-                                    experiment=experiment, approved=False)
-        client = MlflowClient()
-        for key, value in {"training_run_id": run_id, "dvc_md5": identity["dvc_md5"],
-                           "test_macro_f1": f"{test['macro_f1']:.4f}"}.items():
-            client.set_model_version_tag(model_name, version, key, value)
-        client.set_tag(run_id, "registered_version", version)
-        summary["registered_version"] = version
-        (out / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
 
