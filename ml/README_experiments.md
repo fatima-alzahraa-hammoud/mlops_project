@@ -125,9 +125,42 @@ overfits the smaller v1 set). It did not qualify, so **its test score was never 
 deleted unread), and no further variants were tried: trying models until one passes on test would be tuning
 on the test set. This check ran locally, without MLflow, because it was only a decision on valid.
 
+## The YOLO detector: its own MLflow run
+
+The app's model has two parts: YOLO11s **finds** the rule boxes (one class, "rule") and the CNN
+**names** them. Up to version 6 the detector was the AIDE500 one, copied into every registered
+version with no record of its own. It also has the same problem as the first champion: it was trained
+on the original Roboflow export, which contains copies of test pages, so its test score is inflated.
+
+We therefore retrain it on dataset v2 with `ml/train_yolo.py` and log it as **its own MLflow run**
+(experiment `tajweed-detector`, run `yolo-detector-v2`):
+
+| | |
+| :-- | :-- |
+| Recipe | Same as AIDE500, so only the data changes: YOLO11s from the COCO weights, 50 epochs, 640 px, batch 4, AdamW lr 0.002, seed 0, one class, only the boxes of our 8 rules, no left-right flips (Arabic is read right to left) |
+| Protocol | Train on train; Ultralytics keeps the best epoch on **valid** (mAP50-95); `best.pt` is scored **once** on the held-out **test** pages |
+| Logged | tags (`git_sha`, `dataset_version`, `dvc_md5`), the recipe, 50 epochs of losses / precision / recall / mAP, `best_epoch`, `best_valid_*`, `test_*`, and the files `weights/best.pt`, `results.csv`, training plots |
+| Where it runs | Once, on a laptop GPU (RTX 5070, about 1.5 h). GitHub runners only have a CPU, so CT never retrains the detector |
+
+**How the pipeline gets it.** `params.yaml` names the detector run (`detector.run_id`). CT downloads
+`weights/best.pt` from that run and packs it with the CNN it trains; each registered version records it
+in the tag `detector_run_id`. Changing `detector.run_id` is a reviewed pull request, like the gates.
+
+**Its gate, fixed before training** (`params.yaml` `detector`, applied by `new_detector_decision`): when the
+configured detector is not the champion's, CT trains a candidate with it, and the candidate replaces the
+champion only if
+
+1. the detector's **test mAP@0.5 ≥ 0.55** (the AIDE500 detector reached about 0.6–0.68; below 0.55 it is
+   not used), and
+2. the CNN passes its 0.90 floor and is **not worse than the champion's by more than 0.005** (no regression).
+
+The new detector is not compared with the old one, whose test score is inflated (same reason as for
+version 1).
+
 ## Limitations
-- The YOLO detector (which finds the rule boxes) is trained once (AIDE500, GPU) and stays fixed; continuous
-  training retrains only the CNN. Detection quality is not part of the promotion metric.
+- The YOLO detector is trained once on a GPU and changed only through `params.yaml` (see above);
+  continuous training retrains only the CNN. Detector quality is gated by its own floor, not by the CNN's
+  macro-F1.
 - The valid split is small (462 patches, only 18 for Ikhfa Syafawi), so valid macro-F1 moves by about ±0.02
   between epochs; the best-epoch choice is noisy.
 
@@ -135,6 +168,10 @@ on the test set. This check ran locally, without MLflow, because it was only a d
 
     git checkout data-v1 -- data/pages.dvc && dvc checkout      # or data-v2
     python ml/train.py --data data/pages --arch net --epochs 15 --register --yolo-weights <yolo .pt>
+
+The detector (GPU environment with the CUDA build of PyTorch, see `ml/train_yolo.py`):
+
+    python ml/train_yolo.py --data data/pages --device 0
     python ml/evaluate.py --data data/pages --alias champion
     git checkout HEAD -- data/pages.dvc && dvc checkout         # back to the branch's version
 

@@ -12,7 +12,7 @@ from mlflow import MlflowClient
 
 import ml.ct as ct
 from helpers import TEST_EXPERIMENT
-from ml.decide import Gates
+from ml.decide import DetectorGates, Gates
 from ml.register_model import register_pipeline
 from ml.validate_data import fingerprint_of_test_split
 from test_data_validation import make_dataset
@@ -25,6 +25,12 @@ def pages(tmp_path):
     root = make_dataset(tmp_path / "pages", version="v2")
     (tmp_path / "pages.dvc").write_text("outs:\n- md5: feedbeef.dir\n  path: pages\n", encoding="utf-8")
     return root
+
+
+@pytest.fixture(autouse=True)
+def no_detector_configured(monkeypatch):
+    """Tests do not depend on params.yaml detector.run_id; the detector tests set their own."""
+    monkeypatch.setattr(ct, "load_detector_config", lambda: ("", DetectorGates()))
 
 
 @pytest.fixture
@@ -129,3 +135,53 @@ def test_the_test_model_has_no_detector_to_reuse(pages, name):
     v = add_champion(name, "v1")
     with pytest.raises(ValueError, match="no YOLO detector"):
         ct.detector_weights(name, v, pages.parent / "dl")
+
+
+# ---------------- a new YOLO detector (params.yaml detector.run_id) ----------------
+def detector_run(score):
+    """A fake ml/train_yolo.py run: only its test_mAP50 matters to CT (the test model has a fake detector)."""
+    import mlflow
+    mlflow.set_experiment(TEST_EXPERIMENT)
+    with mlflow.start_run(run_name="yolo-detector-test") as r:
+        mlflow.set_tag("purpose", "detector-training")
+        if score is not None:
+            mlflow.log_metric("test_mAP50", score)
+    return r.info.run_id
+
+
+def use_detector(monkeypatch, run_id, floor=0.55):
+    monkeypatch.setattr(ct, "load_detector_config", lambda: (run_id, DetectorGates("test_mAP50", floor)))
+
+
+def test_new_detector_triggers_retraining_and_is_promoted_through_its_gate(pages, name, monkeypatch):
+    old = add_champion(name, "v2")                               # same dataset: only the detector is new
+    run_id = detector_run(0.62)
+    use_detector(monkeypatch, run_id)
+    set_gates(monkeypatch, floor=0.0, min_improvement=1.0)      # tiny CNNs: allow any CNN difference
+    report = run(pages, name)
+    assert report["new_detector"] is True and report["detector_score"] == pytest.approx(0.62)
+    assert "new detector" in report["retrain"]["reason"]
+    assert report["decision"] == "promoted" and "passes its floor" in report["reason"]
+    assert champion_of(name) == report["candidate_version"] != old
+    v = MlflowClient().get_model_version(name, report["candidate_version"])
+    assert v.tags["detector_run_id"] == run_id                  # lineage: which detector it carries
+
+
+def test_new_detector_below_its_floor_keeps_the_champion(pages, name, monkeypatch):
+    old = add_champion(name, "v2")
+    use_detector(monkeypatch, detector_run(0.40))
+    set_gates(monkeypatch, floor=0.0, min_improvement=1.0)
+    report = run(pages, name)
+    assert report["decision"] == "kept" and "detector floor" in report["reason"]
+    assert champion_of(name) == old
+
+
+def test_detector_already_used_by_the_champion_is_not_new(pages, name, monkeypatch):
+    old = add_champion(name, "v2")
+    run_id = detector_run(0.62)
+    MlflowClient().set_model_version_tag(name, old, "detector_run_id", run_id)
+    use_detector(monkeypatch, run_id)
+    set_gates(monkeypatch, floor=0.0)
+    report = run(pages, name)
+    assert report["new_detector"] is False and report["retrain"]["accept"] is False
+    assert report["decision"] == "kept" and champion_of(name) == old

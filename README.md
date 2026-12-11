@@ -52,10 +52,10 @@ CI tests do not use DagsHub: they run a temporary registry with a small test mod
 | :-- | :-- |
 | `src/tajweed/` | Shared code: labels, CNNs, preprocessing, YOLO+CNN pipeline, MLflow pyfunc, registry loader |
 | `app/` | FastAPI app and web page |
-| `ml/` | Registration, promotion rule (`decide.py`), and later data prep, training, evaluation |
+| `ml/` | Data (`build_dataset.py`, `validate_data.py`), CNN training and evaluation (`train.py`, `evaluate.py`), detector training (`train_yolo.py`, GPU, its own MLflow run), registration, gates (`decide.py`), continuous training (`ct.py`), rollback (`rollback.py`) |
 | `tests/` | Pytest suite, runs on a temporary MLflow registry with small test models |
 | `scripts/` | `smoke_test.py` (CI, staging, prod), local check scripts |
-| `params.yaml` | Quality gates (metric, floor, minimum improvement) |
+| `params.yaml` | Quality gates of the CNN (metric, floor, minimum improvement), the detector run CT uses and its gate, the data contract |
 | `.github/workflows/` | CI/CD and continuous training workflows |
 
 ## Branch flow
