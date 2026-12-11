@@ -2,6 +2,7 @@
 
     python -m pytest -m e2e                                        # starts the app itself
     E2E_BASE_URL=http://127.0.0.1:8000 python -m pytest -m e2e     # tests a running app
+    E2E_HEADED=1 python -m pytest -m e2e                           # shows the browser, slowed down
 
 Without E2E_BASE_URL, the app is started on a free port with the temporary test registry
 (conftest.py). With it, the test drives that address: the CI container, or the live site.
@@ -66,13 +67,17 @@ def base_url(request):
         os.environ["SAMPLES_DIR"] = old
 
 
+HEADED = os.environ.get("E2E_HEADED", "") not in ("", "0")   # watch it: a visible window, slowed down
+
+
 @pytest.fixture(scope="module")
 def browser():
+    show = {"headless": False, "slow_mo": 700} if HEADED else {}
     with playwright_api.sync_playwright() as p:
         errors = []
         for channel in (None, "msedge", "chrome"):       # Playwright's Chromium, else the local browser
             try:
-                b = p.chromium.launch(channel=channel) if channel else p.chromium.launch()
+                b = p.chromium.launch(channel=channel, **show) if channel else p.chromium.launch(**show)
                 break
             except Exception as e:                       # noqa: BLE001 - try the next browser
                 errors.append(f"{channel or 'chromium'}: {str(e).splitlines()[0]}")
@@ -112,6 +117,8 @@ def test_a_sample_page_shows_boxes_and_named_rules(page, base_url):
     page.get_by_role("button", name="Sample 1").click()
     rows = page.locator("#results table tr")
     expect(rows.first).to_be_visible(timeout=60_000)
+    if HEADED:
+        page.wait_for_timeout(3000)                              # time to look at the boxes
     assert rows.count() >= 1
     expect(page.locator("#canvas")).to_be_visible()              # the page with its boxes
     expect(page.locator("#empty")).to_be_hidden()
@@ -127,4 +134,6 @@ def test_uploading_a_non_image_shows_the_error_message(page):
     error = page.locator("#results .error")
     expect(error).to_be_visible(timeout=30_000)
     expect(error).not_to_be_empty()
+    if HEADED:
+        page.wait_for_timeout(3000)                              # time to read the message
     expect(page.locator("#canvas")).to_be_hidden()               # nothing drawn

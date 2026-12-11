@@ -107,6 +107,7 @@ pip install --no-deps -e .               # makes `import tajweed` work everywher
 
 python -m pytest -q                      # unit + integration tests
 python -m pytest -q -m e2e               # end-to-end (browser): pip install playwright; playwright install chromium
+E2E_HEADED=1 python -m pytest -m e2e     # the same, in a visible browser window, slowed down
 ruff check .                             # lint
 
 # the app (needs a registry with a champion; see ml/register_model.py)
