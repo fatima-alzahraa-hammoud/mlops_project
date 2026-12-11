@@ -59,9 +59,14 @@ Scoring the registered versions back from the registry (`python ml/evaluate.py -
 path the CT workflow uses) gives the same numbers: version 4 → 0.8899, version 5 → 0.9441. Version 5 also
 works as the full app pipeline (YOLO + CNN): 18 rules found on `samples/page_2.jpg`.
 
-Training is reproducible: each run was done twice with the same code, data and seed and gave identical
-numbers at every epoch (the first pair of runs used two MLflow runs per training: one for training, one
-for registering; they were replaced by these single runs and deleted).
+**Reproducibility.** On the same machine, training is reproducible: each of these runs was done twice
+with the same code, data and seed and gave identical numbers at every epoch (the first pair of runs used two
+MLflow runs per training, one for training and one for registering; they were replaced by these single runs
+and deleted). **Across machines it is not exact:** the same recipe trained by the CT workflow on GitHub's
+machine (below) gave 0.9350 instead of 0.9441, with its best epoch at 9 instead of 13. Different processors
+add up floating-point numbers in a slightly different order, so the training path drifts. The difference
+(about 0.01) is the run-to-run variation of this model, which is why the gates use a quality floor and a
+minimum improvement instead of comparing exact numbers.
 
 ## The old champion (version 1) is not a valid reference
 
@@ -73,17 +78,42 @@ a reference and treat the first decision as a **first release** (no valid champi
 
 ## Decision
 
-Applying the gates (`ml/decide.py`):
+Applying the gates (`ml/decide.py`) to the two experiment runs:
 
 | Candidate | Against | Result |
 | :-- | :-- | :-- |
-| Version 4 (v1 baseline, 0.8899) | no valid champion | **Rejected:** below the 0.90 floor |
-| Version 5 (v2 candidate, 0.9441) | no valid champion | **Approved:** first release, passes the floor |
+| Version 4 (v1 baseline, 0.8899) | no valid champion | Below the 0.90 floor: would be rejected |
+| Version 5 (v2 candidate, 0.9441) | no valid champion | Passes the floor: first release |
 
-**Production model: version 5** (`net` trained on dataset v2). It is the only model that passes the floor on
-the honest test set, and it beats the v1 baseline by +0.054 macro-F1 with the same network and settings,
-which shows the effect of the new data. The promotion (tag `approved=true`, alias `champion` → 5, reload of
-the live app) is done by the continuous-training workflow.
+Decision: the production model is **`net` trained on dataset v2**. It is the only configuration that passes
+the floor on the honest test set, and it beats the v1 baseline by +0.054 macro-F1 with the same network and
+settings, which shows the effect of the new data. Versions 4 and 5 are experiment runs, registered as
+candidates (`approved=false`): only the promotion step of the continuous-training workflow approves a model.
+
+## Promotion by the continuous-training workflow (initial release)
+
+The decision was applied by the CT workflow (`ct.yml`, `ml/ct.py`), which trains its own candidate on the
+selected dataset version and promotes it through the gates, so the production model has a complete,
+recorded history.
+
+| | |
+| :-- | :-- |
+| CT run | [GitHub Actions run #1](https://github.com/fatima-alzahraa-hammoud/mlops_project/actions/runs/48860051835) on `main` (commit `bbaa50c`), 2026-12-11, inputs: dataset `v2`, 15 epochs, `tajweed-pipeline` |
+| Data | DVC version v2 (`e69680b0…`) pulled from Azure and validated: all 11 checks OK |
+| Champion before | version 1, test macro-F1 0.9432, **not a valid reference** (trained on `aide500-v27`) → first release |
+| Candidate | [`ct-net-v2`](https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow/#/experiments/1/runs/9b151430ad6e40349ab94a410ae3dce3), registered as **version 6**: best epoch 9 (valid macro-F1 0.8986), **test macro-F1 0.9350**, accuracy 0.9315 |
+| Decision | **PROMOTED**: "first release: candidate macro_f1=0.9350 passes the floor" (tags `ct_decision`, `ct_reason`, `ct_champion_before`, `ct_champion_after` on the run) |
+| Live check | the live app reloaded, `/model-info` reports version 6, smoke test passed with a real prediction |
+
+**Production model (champion): version 6.**
+
+Version 6 test F1 per rule: Idgham Bighunnah 0.929, Idgham Bilaghunnah 0.931, Idgham Mimi 0.981,
+Ikhfa 0.916, Ikhfa Syafawi 0.926, Iqlab 0.940, Izhar 0.913, Izhar Syafawi 0.943.
+
+Why version 6 and not version 5: CT never promotes an existing experiment run; it trains a fresh candidate
+from the selected training split and puts that one through the gates (as the brief describes). Version 5 is
+the same recipe trained on a laptop; it stays an unapproved candidate and can never reach production (the
+rollback workflow refuses unapproved versions).
 
 ### What we tried before falling back to this decision
 The brief's story starts with a v1 baseline as the initial champion, but the v1 baseline is just below the
@@ -105,7 +135,7 @@ on the test set. This check ran locally, without MLflow, because it was only a d
 
     git checkout data-v1 -- data/pages.dvc && dvc checkout      # or data-v2
     python ml/train.py --data data/pages --arch net --epochs 15 --register --yolo-weights <yolo .pt>
-    python ml/evaluate.py --data data/pages --model-version 5
+    python ml/evaluate.py --data data/pages --alias champion
     git checkout HEAD -- data/pages.dvc && dvc checkout         # back to the branch's version
 
 `git checkout <tag> -- data/pages.dvc` also stages the pointer: put it back (last line) before committing.
