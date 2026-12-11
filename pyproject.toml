@@ -14,6 +14,17 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+# Test layers (tests/conftest.py gives every test exactly one, by file):
+#   unit         one function alone: no registry, no app, no network        (seconds)
+#   integration  real parts together: app + temporary MLflow registry + model (about a minute)
+#   e2e          a real browser on the running web page (needs `playwright install chromium`)
+# A plain `pytest` runs unit + integration; CI runs each layer as its own step.
+markers = [
+    "unit: tests one function alone (no registry, no app, no network)",
+    "integration: tests real parts together (app, temporary MLflow registry, pyfunc model)",
+    "e2e: drives the web page in a real browser, like a user",
+]
+addopts = "--strict-markers -m 'not e2e'"
 # Known, harmless warnings from libraries (and MLflow's input-example hint).
 # Silenced one by one, so a NEW warning still shows up.
 filterwarnings = [
