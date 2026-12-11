@@ -1,0 +1,157 @@
+# Continuous training (CT): run by hand to simulate a new data delivery.
+#
+#   1. fetch the selected DVC dataset version from Azure and validate it   (stops on any error)
+#   2. score the current champion, decide whether to train                 (ml/ct.py)
+#   3. train a candidate on that version, compare on the same test patches
+#   4. promote it (approved=true, alias champion) or keep the champion and log why
+#   5. if promoted: reload the live app, wait until it serves the new version, smoke test it
+#      with a real prediction; if that fails, move champion back and reload again
+#
+# Everything is logged to MLflow (DagsHub) and summarised on the run page.
+name: Continuous training
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_version:
+        description: "DVC dataset version to train on (git tag data-<version>)"
+        required: true
+        default: v2
+        type: choice
+        options: [v1, v2]
+      epochs:
+        description: "Training epochs (a small number gives a weak candidate, to demonstrate a rejection)"
+        required: true
+        default: "15"
+      model_name:
+        description: "Registered model (another name = a staging registry: no live reload)"
+        required: true
+        default: tajweed-pipeline
+
+concurrency:
+  group: ct
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+  PROD_URL: https://tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io
+  DATASET: ${{ inputs.dataset_version }}
+  MODEL_NAME: ${{ inputs.model_name }}
+
+jobs:
+  continuous-training:
+    name: continuous-training
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                       # the data-v1 / data-v2 tags
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install (CPU-only torch)
+        run: |
+          pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
+
+      # ---------- 1. fetch the selected dataset version ----------
+      - name: Select dataset ${{ inputs.dataset_version }} (DVC pointer of tag data-${{ inputs.dataset_version }})
+        run: |
+          git rev-parse -q --verify "refs/tags/data-$DATASET" >/dev/null \
+            || { echo "::error::No git tag data-$DATASET"; exit 1; }
+          git checkout "data-$DATASET" -- data/pages.dvc
+          grep md5 data/pages.dvc
+      - name: Pull the data from Azure Blob Storage
+        env:
+          AZURE_STORAGE_SAS_TOKEN: ${{ secrets.AZURE_STORAGE_SAS_TOKEN }}
+        run: |
+          dvc remote modify --local myazure sas_token "$AZURE_STORAGE_SAS_TOKEN"
+          dvc pull -j 4
+
+      # ---------- 2-4. validate, decide, train, compare, promote ----------
+      - name: Continuous training decision
+        id: ct
+        run: |
+          python ml/ct.py --data data/pages --dataset-version "$DATASET" --epochs "${{ inputs.epochs }}" \
+            --name "$MODEL_NAME" --report reports/ct.json
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          r = json.load(open("reports/ct.json"))
+          print(f"promoted={str(r['promoted']).lower()}")
+          print(f"champion_before={r.get('champion_before') or ''}")
+          print(f"champion_after={r.get('champion_after') or ''}")
+          EOF
+
+      # ---------- 5. refresh and verify the live app (production model only) ----------
+      - name: Reload the live app and wait for the new champion
+        id: reload
+        if: steps.ct.outputs.promoted == 'true' && inputs.model_name == 'tajweed-pipeline'
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          EXPECTED: ${{ steps.ct.outputs.champion_after }}
+        run: |
+          curl -s --max-time 600 -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$PROD_URL/admin/reload" || true
+          for i in $(seq 1 40); do
+            served=$(curl -s --max-time 30 "$PROD_URL/model-info" | python -c "import json,sys; print(json.load(sys.stdin).get('model_version',''))" 2>/dev/null || true)
+            echo "[$i] live app serves version '$served', expected '$EXPECTED'"
+            [ "$served" = "$EXPECTED" ] && exit 0
+            sleep 15
+          done
+          echo "::error::The live app did not switch to version $EXPECTED"
+          exit 1
+      - name: Smoke test the live app (real prediction + champion version)
+        id: verify
+        if: steps.ct.outputs.promoted == 'true' && inputs.model_name == 'tajweed-pipeline'
+        run: python scripts/smoke_test.py "$PROD_URL" --expect-champion "$MODEL_NAME" --min-detections 1 --timeout 300
+
+      - name: Roll back the alias if the live check failed
+        if: failure() && steps.ct.outputs.promoted == 'true' && steps.ct.outputs.champion_before != ''
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          PREVIOUS: ${{ steps.ct.outputs.champion_before }}
+        run: |
+          python -c "from mlflow import MlflowClient; MlflowClient().set_registered_model_alias('$MODEL_NAME', 'champion', '$PREVIOUS')"
+          echo "::warning::champion moved back to version $PREVIOUS"
+          if [ "$MODEL_NAME" = "tajweed-pipeline" ]; then
+            curl -s --max-time 600 -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$PROD_URL/admin/reload" || true
+          fi
+
+      # ---------- report ----------
+      - name: Summary
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          try:
+              r = json.load(open("reports/ct.json"))
+          except OSError:
+              print("### Continuous training\nNo report (the run stopped before the CT decision)."); raise SystemExit
+          f = lambda v: "-" if v is None else (f"{v:.4f}" if isinstance(v, float) else v)
+          print("### Continuous training")
+          print(f"- Dataset: `{r['dataset_version']}`, model `{r['model_name']}`")
+          print(f"- Decision: **{r['decision'].upper()}** ({r.get('step')}): {r['reason']}")
+          print(f"- Champion before: version {f(r.get('champion_before'))} "
+                f"(test macro-F1 {f(r.get('champion_score'))}, valid reference: {r.get('champion_is_valid_reference')})")
+          print(f"- Candidate: version {f(r.get('candidate_version'))} (test macro-F1 {f(r.get('candidate_score'))})")
+          print(f"- Champion after: version {f(r.get('champion_after'))}")
+          EOF
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ct-report
+          path: reports/ct.json
+          if-no-files-found: ignore

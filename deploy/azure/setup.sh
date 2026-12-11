@@ -19,9 +19,11 @@ IMAGE="${IMAGE:-ghcr.io/fatima-alzahraa-hammoud/mlops_project:staging}"
 
 echo "== Subscription: $(az account show --query name -o tsv)"
 
-echo "== Register the resource providers Container Apps need"
+echo "== Register the resource providers we use (Container Apps, logs, storage, identity)"
 az provider register --namespace Microsoft.App --wait
 az provider register --namespace Microsoft.OperationalInsights --wait
+az provider register --namespace Microsoft.Storage --wait
+az provider register --namespace Microsoft.ManagedIdentity --wait
 
 echo "== Resource group $RG in $LOCATION"
 az group create --name "$RG" --location "$LOCATION" --output none
@@ -42,6 +44,20 @@ else
   az containerapp create --name "$APP_NAME" --resource-group "$RG" --yaml "$tmp" --output none
   rm -f "$tmp"
 fi
+
+echo "== Blob storage for the DVC remote (dataset versions v1, v2, ...)"
+# Our own storage account (no expiring third-party token). The name must be globally
+# unique, so it is derived from the subscription id: same name on every re-run.
+SUB_ID="$(az account show --query id -o tsv)"
+STORAGE="${STORAGE:-tajweeddvc${SUB_ID:0:8}}"
+if ! az storage account show --name "$STORAGE" --resource-group "$RG" --output none 2>/dev/null; then
+  az storage account create --name "$STORAGE" --resource-group "$RG" --location "$LOCATION" \
+    --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
+    --allow-blob-public-access false --output none
+fi
+# private container "dvc" (DVC remote URL: azure://dvc)
+az storage container create --account-name "$STORAGE" --name dvc --auth-mode key --output none
+echo "   storage account: $STORAGE   container: dvc   (DVC remote: azure://dvc)"
 
 echo "== Deploy identity for GitHub Actions (OIDC, no password)"
 # A user-assigned managed identity is a normal resource in the resource group, so it

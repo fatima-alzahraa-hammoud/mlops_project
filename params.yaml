@@ -5,3 +5,12 @@ gates:
   higher_is_better: true    # F1: 1.0 is perfect
   quality_floor: 0.90       # a model below this is never approved
   min_improvement: 0.005    # a candidate must beat the champion by at least this much
+
+# Data contract, checked by ml/validate_data.py before any training (CT step 1).
+# The duplicate thresholds stay in ml/build_dataset.py: the builder and the validation share them.
+data:
+  min_train_boxes_per_rule: 50   # fewer boxes: the model cannot learn that rule
+  min_test_boxes_per_rule: 10    # fewer boxes: that rule cannot be measured
+  # SHA-256 of test/images + test/labels: the held-out set must be identical in every version.
+  # Recompute with: python ml/validate_data.py --data data/pages --print-fingerprint
+  test_fingerprint: 548f0658c1c0b467b21fe6a9c71939893ac9633a76b5ace1df725315d35e802b
