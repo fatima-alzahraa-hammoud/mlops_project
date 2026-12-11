@@ -78,8 +78,12 @@ def load_class_names(root: Path) -> list[str]:
 
 
 def rule_ids(root: Path) -> dict[str, int]:
-    """Our 8 rule names -> their class number in data.yaml (rules missing from it are left out)."""
-    names = load_class_names(root)
+    """Our 8 rule names -> their class number in data.yaml (rules missing from it are left out).
+    An unreadable data.yaml gives {}: check_classes reports it, the other checks must not crash."""
+    try:
+        names = load_class_names(root)
+    except (OSError, yaml.YAMLError):
+        return {}
     return {rule: names.index(rule) for rule in DATASET_RULE_NAMES if rule in names}
 
 
@@ -181,7 +185,9 @@ def check_images(root: Path) -> list[str]:
             try:
                 with Image.open(path) as im:
                     size = im.size
-                    im.verify()           # reads the whole file: catches truncated/corrupt images
+                    # decode every pixel: verify() only checks the header, so a cut-off JPEG
+                    # (e.g. an interrupted download) would pass it and crash later checks
+                    im.load()
             except Exception as exc:
                 errors.append(f"{split}: {path.name} cannot be read ({type(exc).__name__})")
                 continue

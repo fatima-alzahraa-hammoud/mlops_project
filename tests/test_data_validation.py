@@ -134,6 +134,15 @@ def test_wrong_classes_fail(dataset, change, message):
 
 
 # ---------- pairs and images ----------
+def test_broken_data_yaml_is_reported_not_a_crash(dataset):
+    # the coverage check and the report also read data.yaml: they must not crash on bad YAML
+    (dataset / "data.yaml").write_text("names: [unclosed\n", encoding="utf-8")
+    report = run(dataset)
+    assert "classes" in failed(report)
+    assert any("cannot read data.yaml" in e for e in report["errors"])
+    assert report["ok"] is False
+
+
 def test_image_without_label_fails_pairs(dataset):
     (dataset / "train" / "labels" / "train_0.txt").unlink()
     report = run(dataset)
@@ -154,6 +163,17 @@ def test_unreadable_image_fails(dataset):
     report = run(dataset)
     assert failed(report) == {"images"}
     assert "train_1.jpg cannot be read" in report["errors"][0]
+
+
+def test_truncated_image_fails(dataset):
+    # a real JPEG cut off after its header: the size can still be read and verify() accepts it,
+    # only decoding the pixels reveals that the file is incomplete (e.g. an interrupted download)
+    path = dataset / "train" / "images" / "train_1.jpg"
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 3])
+    report = run(dataset)
+    assert "images" in failed(report)
+    assert any("train_1.jpg cannot be read" in e for e in report["errors"])
 
 
 def test_wrong_image_size_fails(dataset):
