@@ -24,8 +24,8 @@ The image holds code and dependencies only; the model is fetched from the regist
 | Pull request into `dev`, `staging` or `main` | `ci.yml`: `lint`, `test`, `docker-smoke` | Ruff; pytest on a temporary MLflow registry; build the image, start it with a test model, run `scripts/smoke_test.py`. Required checks: a failing PR cannot be merged. |
 | Push (merge) into `staging`, or manual run | `staging.yml`: `release-candidate` | Build and push `:sha-<commit>` and `:staging`, start that image in Actions against the shared DagsHub registry, smoke test with a real prediction served by the current `champion` version. |
 | Push (merge) into `main`, or manual run | `deploy.yml`: `deploy` | Build and push `:sha-<commit>`, log in to Azure with OIDC, sync the app secrets, roll out a new revision with that image, wait until it is healthy, smoke test the live URL (real prediction + champion version), check the live image is this commit's. |
-| Manual (`workflow_dispatch`) | `ct.yml` (Part 3) | Continuous training: validate data, evaluate champion, retrain, compare, promote or keep. |
-| Manual (`workflow_dispatch`) | `rollback.yml` (Part 3) | Move `champion` to an earlier approved version, reload, verify. |
+| Manual (`workflow_dispatch`: dataset version, epochs, model name) | `ct.yml`: `continuous-training` | Continuous training (`ml/ct.py`): pull and validate the DVC version, score the champion, decide whether to train, train a candidate, apply the gates, promote it or keep the champion; when promoted, reload the live app, wait for the new version, smoke test it, and move the alias back if that fails. |
+| Manual (`workflow_dispatch`: version, reason) | `rollback.yml`: `rollback` | Move `champion` to an earlier approved version (`ml/rollback.py`), reload the live app, wait for that version, smoke test it with a real prediction; undo if the check fails. |
 
 Branch flow: `feature/*` → PR → `dev` → PR → `staging` → PR → `main`. All three long-lived
 branches are protected (PR + 1 approval + required checks, no force push).
@@ -121,7 +121,32 @@ the model could not be loaded, `/ready` returned 503 with that 401 error, and th
 `ADMIN_TOKEN`) loads the new champion next to the model already in use. It switches only if the
 new model passes its warm-up; if it fails, the old model simply keeps serving.
 
-(Part 3) Rolling back the model: see `rollback.yml`.
+**6. When the new MODEL does not become ready (after CT or a rollback).** Changing the champion
+never redeploys the container: the workflow calls `/admin/reload`, which loads the new version
+next to the old one (point 5). If the new version cannot be loaded or fails its warm-up, the app
+keeps serving the previous model. The workflow then sees that `/model-info` does not report the
+expected version within 10 minutes (or the smoke test fails), moves the `champion` alias back to
+the version it was before, reloads again and fails, so the registry and the live app agree again
+and the failure is visible on the run page.
+
+## Rolling back the model
+
+The champion can be moved back (or forward) to any **approved** version, i.e. one that passed the
+promotion gates. Unapproved candidates, the current champion or a missing version are refused, and
+nothing changes.
+
+Repeatable workflow (recommended): Actions → **Rollback** → Run workflow, with `version` (empty =
+the previous approved version) and a `reason`. It moves the alias, reloads the live app, waits for
+the restored version, and smoke tests it with a real prediction; if that fails, it undoes the
+rollback (point 6). The rollback is recorded in MLflow (experiment `tajweed-rollbacks`, and tags
+`rolled_back_from` / `rollback_reason` on the restored version).
+
+Same thing from a terminal with the DagsHub `MLFLOW_*` variables set:
+
+    python ml/rollback.py --list                 # approved versions, and which one is champion
+    python ml/rollback.py --to <version> --reason "why"
+    curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" <live URL>/admin/reload
+    python scripts/smoke_test.py <live URL> --expect-champion tajweed-pipeline
 
 ## The twelve factors
 
