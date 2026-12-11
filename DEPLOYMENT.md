@@ -1,7 +1,9 @@
 # Deployment
 
-Production: https://tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io
-(Azure Container Apps, France Central). `GET /model-info` shows the model version being served.
+Our Tajweed rule detection app runs as one Docker container on Azure Container Apps, in the
+France Central region, at https://tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io.
+To see which model is live, open `GET /model-info`: it returns the registered model name, the
+alias (`champion`) and the exact version number the app loaded.
 
 ## Architecture
 
@@ -95,37 +97,48 @@ Tear down (stops all costs): `az group delete -n tajweed-rg`
 
 ## What happens if the app does not become ready
 
-- The container has three probes (`deploy/azure/containerapp.yaml`): startup on `/health`
-  (up to ~5 min for the first model download), readiness on `/ready`, liveness on `/health`.
-- `/ready` returns 200 only after the `champion` model is loaded **and** a warm-up prediction
-  worked (`app/model_service.py`).
-- A new revision receives traffic only when it is ready. The app runs in single-revision mode:
-  the previous revision keeps serving until the new one is ready.
-- If the new revision never becomes healthy, `deploy.yml` fails after 10 minutes and prints the
-  container logs; production keeps the previous revision.
-- Observed during setup: with a wrong DagsHub token the revision stayed "Activating" and got no
-  traffic, `/ready` reported 503 with the 401 error from the registry.
-- Model refresh without redeploy: `POST /admin/reload` (bearer `ADMIN_TOKEN`) loads the new
-  champion next to the old one and switches only if it passes the warm-up; otherwise the old
-  model keeps serving.
-- (Part 3) Rollback of the model: see `rollback.yml`.
+**1. How the app decides it is ready.** When the container starts, the app asks the registry
+which version the `champion` alias points to, downloads that version and runs one warm-up
+prediction on a blank page (`app/model_service.py`). Only when both steps succeed does `/ready`
+answer 200. Before that, or if a step failed, it answers 503 with the reason.
+
+**2. What Azure does with a revision that is not ready.** The container has three probes
+(`deploy/azure/containerapp.yaml`): a startup probe on `/health` that gives the first model
+download up to ~5 min, a readiness probe on `/ready`, and a liveness probe on `/health`. Azure
+sends traffic to a new revision only once its readiness probe passes. Because the app runs in
+single-revision mode, the previous revision keeps serving users until then, so a broken release
+never replaces a working one.
+
+**3. What the deploy workflow does.** `deploy.yml` checks the new revision every 10 seconds. If
+it is still not healthy after 10 minutes, the workflow prints the container logs and fails, and
+production stays on the previous revision.
+
+**4. A real example.** During setup we used a wrong DagsHub token. The registry answered 401, so
+the model could not be loaded, `/ready` returned 503 with that 401 error, and the revision stayed
+"Activating" without receiving any traffic.
+
+**5. Changing the model without a redeploy.** `POST /admin/reload` (with the bearer
+`ADMIN_TOKEN`) loads the new champion next to the model already in use. It switches only if the
+new model passes its warm-up; if it fails, the old model simply keeps serving.
+
+(Part 3) Rolling back the model: see `rollback.yml`.
 
 ## The twelve factors
 
 | # | Factor | How this project implements it |
 | :-: | :-- | :-- |
-| I | Codebase | One GitHub repo; the same code is deployed to CI, staging (Actions) and production (Azure). |
-| II | Dependencies | Declared and pinned in `requirements.txt` (serving) and `requirements-dev.txt` (dev/CI); installed into the image; CPU-only PyTorch. Nothing relies on system packages. |
-| III | Config | Only environment variables: `MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `ADMIN_TOKEN`, `PORT`, ... (`.env.example`). Secrets come from GitHub/Azure secrets, never from files in Git or in the image. |
-| IV | Backing services | The MLflow registry (DagsHub) and the DVC data store (Azure Blob) are attached resources reached by URL; switching registry = changing `MLFLOW_TRACKING_URI` (CI uses a throw-away local registry the same way). |
-| V | Build, release, run | Build: image tagged `sha-<commit>`. Release: that image + the app's env/secrets = a new Azure revision. Run: the container. A release is never edited in place: a change creates a new revision. |
-| VI | Processes | The app is stateless: the model is downloaded at startup, uploads are processed in memory, nothing is written that must survive a restart. |
-| VII | Port binding | The app serves HTTP itself (uvicorn) on `$PORT`; Azure ingress routes HTTPS to it. |
-| VIII | Concurrency | Scale out by adding replicas (`maxReplicas`). Limited relevance here: one replica is enough for the course load, and each replica needs ~1.5 GB for the model, so scaling has a real memory cost. |
-| IX | Disposability | Starts in about a minute (model download + warm-up); `/ready` gates traffic; uvicorn stops cleanly on SIGTERM; a reload never leaves the app without a model. |
-| X | Dev/prod parity | The same image runs in CI, staging and production; same Python (3.14) locally. Gap: local experiments may use a local `mlflow.db` instead of DagsHub, but the deployed app and the workflows always use the shared registry. |
-| XI | Logs | Written to stdout/stderr as event streams; collected by Azure (Log Analytics), read with `az containerapp logs show`. |
-| XII | Admin processes | One-off tasks run as separate commands/workflows on the same codebase: model registration (`ml/register_model.py`), the smoke test, and in Part 3 continuous training (`ct.yml`) and rollback (`rollback.yml`). |
+| I | Codebase | Everything lives in a single GitHub repository. CI, staging (in Actions) and production (on Azure) all run builds of that same code. |
+| II | Dependencies | Every package is listed with an exact `==` version: `requirements.txt` for serving and `requirements-dev.txt` for development and CI. The Docker image installs them itself (CPU-only PyTorch), so nothing depends on what is already installed on the machine. |
+| III | Config | The app reads all its settings from environment variables (`MLFLOW_TRACKING_URI`, `MODEL_NAME`, `MODEL_ALIAS`, `ADMIN_TOKEN`, `PORT`, ...), listed in `.env.example` and at the top of `app/main.py`. Secrets are given by GitHub and Azure secrets at runtime; they are never in a file in Git or in the image. |
+| IV | Backing services | The MLflow registry (DagsHub) is an attached resource reached by URL: switching registry = changing `MLFLOW_TRACKING_URI`, with no code change (CI attaches a throw-away local registry the same way). The DVC data store (Azure Blob Storage, remote `myazure` in `.dvc/config`) is attached the same way: its URL is configuration, and each member adds the access token locally (`dvc remote modify --local`). |
+| V | Build, release, run | The three stages are separate. Build: `deploy.yml` builds the image and tags it `sha-<commit>`. Release: that image plus the app's environment and secrets becomes a new Azure revision. Run: Azure starts the container. A release is never changed in place; any change makes a new revision. |
+| VI | Processes | The app keeps no state of its own: it downloads the model when it starts and handles each upload in memory. Nothing it writes needs to survive a restart. |
+| VII | Port binding | The app is its own web server (uvicorn) and listens on the port given in `$PORT` (default 8000, set in the `Dockerfile`). Azure's ingress forwards HTTPS traffic to that port. |
+| VIII | Concurrency | We would scale by running more replicas (`maxReplicas`). Limited relevance here: `minReplicas` and `maxReplicas` are both 1, because one replica is enough for the course load and each extra replica needs about 1.5 GB of memory for the model. |
+| IX | Disposability | A new container gets up to ~5 min to download the model and pass its warm-up; until `/ready` returns 200 it receives no traffic. uvicorn runs as the main process and shuts down cleanly on SIGTERM. A model reload never leaves the app without a working model. |
+| X | Dev/prod parity | CI, staging and production run the very same image, on Python 3.14. Gap: for local experiments we may use a local `mlflow.db` instead of DagsHub, but the deployed app and all workflows always use the shared registry. |
+| XI | Logs | The app writes its logs as a stream to stdout/stderr (`logging.basicConfig` in `app/main.py`) and never manages log files. Azure collects them in Log Analytics; we read them with `az containerapp logs show -n tajweed-app -g tajweed-rg`. |
+| XII | Admin processes | One-off jobs run as separate commands or workflows from the same code: registering a model (`ml/register_model.py`), the smoke test (`scripts/smoke_test.py`), and in Part 3 continuous training (`ct.yml`) and rollback (`rollback.yml`). |
 
 ## Notes
 
