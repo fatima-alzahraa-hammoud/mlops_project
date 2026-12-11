@@ -21,6 +21,12 @@ dataset "aide500-v27") was trained on data that contains copies of test images, 
 score is inflated: against it, CT behaves as a first release (only the floor applies).
 See ml/README_experiments.md.
 
+The YOLO detector is not retrained here (it needs a GPU): it comes from the MLflow run named in
+params.yaml (detector.run_id, trained by ml/train_yolo.py), or from the champion when that is
+empty. When the configured detector is not the champion's (version tag detector_run_id), CT
+trains a candidate with it, and new_detector_decision applies: the detector floor, the CNN floor,
+and no CNN regression against the champion.
+
 Every decision is written to the report (JSON) and to MLflow (tags of the candidate's run,
 or a short "ct-decision" run when nothing is trained). Exit code: 0 when the run completed
 (promoted, kept, or no retraining needed), 1 when the data is invalid.
@@ -42,7 +48,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ml.decide import load_gates, promotion_decision, should_retrain  # noqa: E402
+from ml.decide import (  # noqa: E402
+    load_detector_config,
+    load_gates,
+    new_detector_decision,
+    promotion_decision,
+    should_retrain,
+)
 from ml.evaluate import evaluate_classifier, load_registered_classifier  # noqa: E402
 from ml.patches import load_split  # noqa: E402
 from ml.train import run as train_run  # noqa: E402
@@ -51,6 +63,7 @@ from ml.validate_data import load_data_params, summary, validate  # noqa: E402
 MODEL_NAME = "tajweed-pipeline"
 CHAMPION = "champion"
 OUR_DATASET = re.compile(r"^v\d+$")      # our DVC dataset versions: v1, v2, ...
+DETECTOR_WEIGHTS = "weights/best.pt"      # where ml/train_yolo.py logs the detector in its run
 
 
 # ---------------------------------------------------------------- registry helpers
@@ -77,6 +90,17 @@ def detector_weights(name: str, version: str, dst: Path) -> Path:
     if "detector" not in roles:
         raise ValueError(f"version {version} has no YOLO detector (a test model?)")
     return root / roles["detector"]["path"]
+
+
+def detector_from_run(run_id: str, dst: Path) -> Path:
+    """The YOLO weights logged by ml/train_yolo.py in that run."""
+    return Path(mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=DETECTOR_WEIGHTS,
+                                                    dst_path=str(dst)))
+
+
+def detector_score(run_id: str, metric: str):
+    """The detector's quality metric, as logged in its training run (None if missing)."""
+    return MlflowClient().get_run(run_id).data.metrics.get(metric)
 
 
 def promote(name: str, version: str, reason: str) -> None:
@@ -121,8 +145,21 @@ def run_ct(data: Path, dataset_version: str, *, name: str = MODEL_NAME, epochs: 
               f"test macro-F1 {champion_score:.4f}" + ("" if valid_ref else
               " -> NOT a valid reference (not trained on one of our dataset versions): first release"))
     report["champion_is_valid_reference"] = valid_ref
+
+    # which detector: the one configured in params.yaml, else the champion's
+    detector_run, detector_gates = load_detector_config()
+    champion_detector = champion.tags.get("detector_run_id") if champion is not None else None
+    new_detector = bool(detector_run) and detector_run != champion_detector
+    det_score = detector_score(detector_run, detector_gates.metric) if detector_run else None
+    report.update(detector_run_id=detector_run or champion_detector, new_detector=new_detector,
+                  detector_score=det_score)
+    if detector_run:
+        print(f"detector: run {detector_run} ({detector_gates.metric} {det_score}), "
+              + ("NEW (the champion uses another one)" if new_detector else "same as the champion"))
+
     retrain = should_retrain(dataset_version, champion.tags.get("dataset_version") if valid_ref else None,
-                             champion_score if valid_ref else None, gates)
+                             champion_score if valid_ref else None, gates,
+                             new_detector_run=detector_run if new_detector else None)
     if champion is not None and not valid_ref:      # say what really happened, not "no champion yet"
         trained_on = champion.tags.get("dataset_version")
         reason = (f"no valid champion (version {champion.version} was trained on {trained_on!r}, "
@@ -140,16 +177,24 @@ def run_ct(data: Path, dataset_version: str, *, name: str = MODEL_NAME, epochs: 
     if not (yolo_weights or fixed_detector):
         if champion is None:
             raise ValueError("no champion to take the YOLO detector from: pass --yolo-weights")
-        yolo_weights = str(detector_weights(name, champion.version, Path(tempfile.mkdtemp(prefix="yolo_"))))
+        dst = Path(tempfile.mkdtemp(prefix="yolo_"))
+        yolo_weights = str(detector_from_run(detector_run, dst) if detector_run
+                           else detector_weights(name, champion.version, dst))
     out = Path(tempfile.mkdtemp(prefix="ct_train_"))
     summary_ = train_run(data, arch=arch, epochs=epochs, experiment=experiment,
                          run_name=f"ct-{arch}-{dataset_version}", register=True,
                          yolo_weights=yolo_weights, fixed_detector=fixed_detector,
                          model_name=name, output_dir=out)
     candidate = str(summary_["registered_version"])
+    if report["detector_run_id"]:        # lineage: which detector run this version carries
+        MlflowClient().set_model_version_tag(name, candidate, "detector_run_id", report["detector_run_id"])
     report.update(candidate_version=candidate, candidate_score=summary_["test_macro_f1"],
                   candidate_run_id=summary_["run_id"])
-    decision = promotion_decision(summary_["test_macro_f1"], champion_score if valid_ref else None, gates)
+    if new_detector:
+        decision = new_detector_decision(det_score, summary_["test_macro_f1"],
+                                         champion_score if valid_ref else None, gates, detector_gates)
+    else:
+        decision = promotion_decision(summary_["test_macro_f1"], champion_score if valid_ref else None, gates)
     report["promotion"] = {"accept": decision.accept, "reason": decision.reason}
     print(f"promote? {decision.accept}: {decision.reason}")
 

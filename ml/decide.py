@@ -1,7 +1,8 @@
 """The two decisions of continuous training, as plain functions with no MLflow inside.
 
-    should_retrain()       step 2 of CT: do we train a new candidate at all?
-    promotion_decision()   step 3 of CT: does the candidate replace the champion?
+    should_retrain()         step 2 of CT: do we train a new candidate at all?
+    promotion_decision()     step 3 of CT: does the candidate replace the champion?
+    new_detector_decision()  step 3 when the candidate also brings a new YOLO detector
 
 Keeping them "pure" (numbers in, decision out) means we can test every case in
 milliseconds, and the CT workflow, the tests and the docs all use the same rule.
@@ -26,6 +27,12 @@ class Gates:
 
 
 @dataclass(frozen=True)
+class DetectorGates:
+    metric: str = "test_mAP50"
+    quality_floor: float = 0.55
+
+
+@dataclass(frozen=True)
 class Decision:
     accept: bool      # promote (or: retrain)
     reason: str       # logged to MLflow and printed in the workflow summary
@@ -34,6 +41,14 @@ class Decision:
 def load_gates(path: Path = PARAMS_PATH) -> Gates:
     with open(path, encoding="utf-8") as f:
         return Gates(**yaml.safe_load(f)["gates"])
+
+
+def load_detector_config(path: Path = PARAMS_PATH) -> tuple[str, DetectorGates]:
+    """The detector run to use ("" = keep the champion's) and the detector gate."""
+    with open(path, encoding="utf-8") as f:
+        cfg = dict(yaml.safe_load(f).get("detector") or {})
+    run_id = str(cfg.pop("run_id", "") or "").strip()
+    return run_id, DetectorGates(**cfg)
 
 
 def _invalid(score) -> bool:
@@ -75,14 +90,54 @@ def promotion_decision(candidate_score, champion_score, gates: Gates) -> Decisio
                           f"by {gain:+.4f}")
 
 
+def new_detector_decision(detector_score, candidate_score, champion_score, gates: Gates,
+                          detector_gates: DetectorGates) -> Decision:
+    """A candidate that brings a NEW detector replaces the champion only if:
+
+      1. the new detector passes its own floor (params.yaml detector.quality_floor), and
+      2. the candidate's CNN passes the CNN floor and is not worse than the champion's by more
+         than min_improvement (no regression; with no valid champion, only the floor).
+
+    The new detector is not compared with the old one: the old detector was trained on the
+    original export, which contains copies of test pages, so its test score is inflated
+    (the same reason the first champion is not a valid reference).
+    """
+    dm, m = detector_gates.metric, gates.metric
+    if _invalid(detector_score):
+        return Decision(False, f"new detector {dm} is missing or not a number ({detector_score!r})")
+    if detector_score < detector_gates.quality_floor - EPS:
+        return Decision(False, f"new detector {dm}={detector_score:.4f} fails the detector floor "
+                               f"{detector_gates.quality_floor:.4f}")
+    cnn = promotion_decision(candidate_score, None, gates)          # CNN floor only
+    if not cnn.accept:
+        return cnn
+    floor = detector_gates.quality_floor
+    detector_ok = f"new detector {dm}={detector_score:.4f} passes its floor {floor:.4f}"
+    if champion_score is None:
+        return Decision(True, f"{detector_ok}; candidate {m}={candidate_score:.4f} passes the floor")
+    if _invalid(champion_score):
+        return Decision(False, f"champion {m} could not be measured ({champion_score!r}); "
+                               "refusing to promote automatically")
+    drop = -_improvement(candidate_score, champion_score, gates)
+    if drop > gates.min_improvement + EPS:
+        return Decision(False, f"{detector_ok}, but candidate {m}={candidate_score:.4f} is worse than "
+                               f"champion {champion_score:.4f} by {drop:.4f} (> {gates.min_improvement:.4f})")
+    return Decision(True, f"{detector_ok}; candidate {m}={candidate_score:.4f} vs champion "
+                          f"{champion_score:.4f}: no regression")
+
+
 def should_retrain(new_dataset_version: str, champion_dataset_version: str | None,
-                   champion_score, gates: Gates) -> Decision:
-    """Train a candidate if there is no champion, the data is new, or the champion got worse."""
+                   champion_score, gates: Gates, new_detector_run: str | None = None) -> Decision:
+    """Train a candidate if there is no champion, the data is new, a new detector is configured,
+    or the champion got worse."""
     if champion_dataset_version is None:
         return Decision(True, "no champion yet: train the baseline")
     if new_dataset_version != champion_dataset_version:
         return Decision(True, f"new dataset version {new_dataset_version} "
                               f"(champion was trained on {champion_dataset_version})")
+    if new_detector_run:
+        return Decision(True, f"new detector (run {new_detector_run[:8]}) configured in params.yaml: "
+                              "train a candidate with it")
     if _invalid(champion_score):
         return Decision(True, f"champion {gates.metric} could not be measured: retrain")
     if not _passes_floor(champion_score, gates):

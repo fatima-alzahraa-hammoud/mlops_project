@@ -146,6 +146,9 @@ jobs:
           print(f"- Champion before: version {f(r.get('champion_before'))} "
                 f"(test macro-F1 {f(r.get('champion_score'))}, valid reference: {r.get('champion_is_valid_reference')})")
           print(f"- Candidate: version {f(r.get('candidate_version'))} (test macro-F1 {f(r.get('candidate_score'))})")
+          if r.get("detector_run_id"):
+              print(f"- Detector: run `{r['detector_run_id']}` (test mAP50 {f(r.get('detector_score'))})"
+                    + (" **new**" if r.get("new_detector") else ""))
           print(f"- Champion after: version {f(r.get('champion_after'))}")
           EOF
       - name: Keep the report
