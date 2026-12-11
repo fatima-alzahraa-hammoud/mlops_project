@@ -1,0 +1,114 @@
+# Rollback: put an earlier APPROVED model version back in production, verified live.
+#
+#   1. move the alias "champion" to the chosen approved version (ml/rollback.py; an unapproved
+#      version, the current champion or a missing version is refused: nothing changes)
+#   2. reload the live app and wait until it serves that version
+#   3. smoke test the live app with a real prediction and the expected version
+#   4. if 2 or 3 fails: move champion back to the version it was before, reload again, fail
+#
+# The same workflow "rolls forward" (e.g. back to the newest model after a test).
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Approved version to restore (empty = the previous approved version)"
+        required: false
+        default: ""
+      reason:
+        description: "Why (recorded in MLflow)"
+        required: true
+        default: "manual rollback"
+
+concurrency:
+  group: ct                      # never at the same time as a CT run (both move the alias)
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+  MODEL_NAME: tajweed-pipeline
+  PROD_URL: https://tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io
+
+jobs:
+  rollback:
+    name: rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the MLflow client
+        run: pip install mlflow-skinny==3.18.0
+
+      - name: Approved versions before
+        run: python ml/rollback.py --name "$MODEL_NAME" --list
+
+      - name: Move champion to the restored version
+        id: move
+        env:
+          VERSION: ${{ inputs.version }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          args=(--name "$MODEL_NAME" --reason "$REASON" --report reports/rollback.json)
+          if [ -n "$VERSION" ]; then args+=(--to "$VERSION"); fi
+          python ml/rollback.py "${args[@]}"
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          r = json.load(open("reports/rollback.json"))
+          print(f"before={r['champion_before']}")
+          print(f"after={r['champion_after']}")
+          EOF
+
+      - name: Reload the live app and wait for the restored version
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          EXPECTED: ${{ steps.move.outputs.after }}
+        run: |
+          curl -s --max-time 600 -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$PROD_URL/admin/reload" || true
+          for i in $(seq 1 40); do
+            served=$(curl -s --max-time 30 "$PROD_URL/model-info" | python -c "import json,sys; print(json.load(sys.stdin).get('model_version',''))" 2>/dev/null || true)
+            echo "[$i] live app serves version '$served', expected '$EXPECTED'"
+            [ "$served" = "$EXPECTED" ] && exit 0
+            sleep 15
+          done
+          echo "::error::The live app did not switch to version $EXPECTED"
+          exit 1
+
+      - name: Smoke test the live app (real prediction + restored version)
+        run: python scripts/smoke_test.py "$PROD_URL" --expect-champion "$MODEL_NAME" --min-detections 1 --timeout 300
+
+      - name: Undo the rollback if the live check failed
+        if: failure() && steps.move.outputs.before != ''
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          PREVIOUS: ${{ steps.move.outputs.before }}
+        run: |
+          python -c "from mlflow import MlflowClient; MlflowClient().set_registered_model_alias('$MODEL_NAME', 'champion', '$PREVIOUS')"
+          curl -s --max-time 600 -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "$PROD_URL/admin/reload" || true
+          echo "::warning::rollback undone: champion is version $PREVIOUS again"
+
+      - name: Summary
+        if: always()
+        env:
+          BEFORE: ${{ steps.move.outputs.before }}
+          AFTER: ${{ steps.move.outputs.after }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          served=$(curl -s --max-time 30 "$PROD_URL/model-info" | python -c "import json,sys; print(json.load(sys.stdin).get('model_version','?'))" 2>/dev/null || echo "?")
+          {
+            echo "### Rollback"
+            echo "- Champion: version ${BEFORE:-?} -> ${AFTER:-not moved}"
+            echo "- Reason: $REASON"
+            echo "- Live app now serves version $served"
+          } >> "$GITHUB_STEP_SUMMARY"
