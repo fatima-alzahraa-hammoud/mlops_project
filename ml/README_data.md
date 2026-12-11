@@ -71,6 +71,34 @@ version, seed, counts and the exact list of training source pages.
   inside the training code; the test pages are used as exported.
 - Time order is not relevant for this data (Quran pages, no chronology).
 
+## Data validation
+
+Before any training, `ml/validate_data.py` checks the selected version (step 1 of continuous
+training). It exits with **0** when every check passes and **1** on any error, so the workflow
+stops before anything is trained or promoted.
+
+    python ml/validate_data.py --data data/pages --expect-version v2 --report reports/data_validation.json
+
+| # | Check | Fails when |
+| :-: | :-- | :-- |
+| 1 | Structure | `data.yaml`, `dataset_info.json` or one of `{train,valid,test}/{images,labels}` is missing |
+| 2 | Version | `dataset_info.json` does not hold the version asked with `--expect-version` |
+| 3 | Classes | `data.yaml` does not have 35 classes including our 8 rules |
+| 4 | Pairs | an image has no label file, or a label file has no image |
+| 5 | Images | an image cannot be opened, or is not 640×640 |
+| 6 | Label lines | a line is not `class x y w h`, the class is not in 0..34, a value is outside [0, 1], `w` or `h` is 0, or the box leaves the page (1 % tolerance) |
+| 7 | Rule coverage | one of the 8 rules has fewer than 50 boxes in train or 10 in test |
+| 8 | Shared files | the same file name is in two splits |
+| 9 | Near-duplicates | a train image is a near-copy of a valid/test image, with the **same function and thresholds as the builder** (`duplicates_of_eval_pages`) |
+| 10 | Frozen test set | the SHA-256 of `test/` differs from `data.test_fingerprint` in `params.yaml` |
+| 11 | Empty label files | **warning only**: counted and reported, the run goes on |
+
+The thresholds and the test fingerprint are in `params.yaml` (`data:`), so changing them goes
+through a reviewed pull request. Recompute the fingerprint with
+`python ml/validate_data.py --data data/pages --print-fingerprint`. The JSON report holds the
+image counts, the boxes of each rule per split, the duplicates found, and every error and warning;
+the CT workflow keeps it and logs it to MLflow. The tests are in `tests/test_data_validation.py`.
+
 ## Reproduce
 
 Rebuild a version from the Roboflow export (gives the same DVC hash):
