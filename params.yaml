@@ -6,6 +6,14 @@ gates:
   quality_floor: 0.90       # a model below this is never approved
   min_improvement: 0.005    # a candidate must beat the champion by at least this much
 
+# The YOLO detector (finds WHERE the rules are). It is trained once on a GPU by ml/train_yolo.py and
+# logged as its own MLflow run; CT takes the detector from that run and only retrains the CNN.
+# Its gate is fixed BEFORE the detector is trained, like the CNN's.
+detector:
+  run_id: ""                # MLflow run of the detector to use; empty = keep the champion's detector
+  metric: test_mAP50        # detector quality: mAP at IoU 0.5 on the held-out test pages
+  quality_floor: 0.55       # the AIDE500 detector reached about 0.6-0.68: below 0.55 it is not used
+
 # Data contract, checked by ml/validate_data.py before any training (CT step 1).
 # The duplicate thresholds stay in ml/build_dataset.py: the builder and the validation share them.
 data:
