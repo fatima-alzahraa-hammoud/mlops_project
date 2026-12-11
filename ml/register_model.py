@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import tempfile
+from contextlib import nullcontext
 
 import mlflow
 import torch
@@ -48,9 +49,14 @@ def register_pipeline(name: str, architecture: str = "net", *, test_model: bool 
                       experiment: str = "tajweed-registration", approved: bool = True) -> str:
     """Log + register one pipeline version and return its version number (as text).
 
-    The tests call this function directly to build their own small test registry.
+    If an MLflow run is already open (e.g. the training run of ml/train.py), the model is
+    logged INTO that run: one run then holds the training metrics AND the model. Otherwise
+    a separate "register-<arch>" run is opened. The tests call this function directly to
+    build their own small test registry.
     """
-    mlflow.set_experiment(experiment)
+    inside_run = mlflow.active_run() is not None
+    if not inside_run:
+        mlflow.set_experiment(experiment)
 
     tmp = tempfile.mkdtemp()
     config = {"architecture": architecture, "classes": CLASSES,
@@ -61,9 +67,11 @@ def register_pipeline(name: str, architecture: str = "net", *, test_model: bool 
         json.dump(config, f, indent=2)
 
     if test_model:
-        torch.manual_seed(0)
-        cnn_path = os.path.join(tmp, "classifier.pth")
-        torch.save(build_model(architecture).state_dict(), cnn_path)
+        # fake detector (no YOLO weights needed); the CNN is the given one, or an untrained one
+        if not cnn_path:
+            torch.manual_seed(0)
+            cnn_path = os.path.join(tmp, "classifier.pth")
+            torch.save(build_model(architecture).state_dict(), cnn_path)
         artifacts = {"config": config_path, "classifier": cnn_path}
     else:
         if not (yolo_path and cnn_path):
@@ -73,10 +81,14 @@ def register_pipeline(name: str, architecture: str = "net", *, test_model: bool 
     # what the model accepts: a table with one column "image" of raw bytes
     signature = ModelSignature(inputs=Schema([ColSpec("binary", "image")]))
 
-    with mlflow.start_run(run_name=f"register-{architecture}"):
-        mlflow.log_params({"architecture": architecture, "detector": config["detector"],
-                           "dataset_version": dataset_version, "yolo_conf": config["yolo_conf"]})
-        mlflow.set_tags({"git_sha": git_sha(), "purpose": "test" if test_model else "serving"})
+    run = nullcontext() if inside_run else mlflow.start_run(run_name=f"register-{architecture}")
+    with run:
+        if inside_run:                         # the open run already has its own params and tags
+            mlflow.log_params({"detector": config["detector"], "yolo_conf": config["yolo_conf"]})
+        else:
+            mlflow.log_params({"architecture": architecture, "detector": config["detector"],
+                               "dataset_version": dataset_version, "yolo_conf": config["yolo_conf"]})
+            mlflow.set_tags({"git_sha": git_sha(), "purpose": "test" if test_model else "serving"})
         info = mlflow.pyfunc.log_model(
             name="model",
             python_model=TajweedPyfunc(),
