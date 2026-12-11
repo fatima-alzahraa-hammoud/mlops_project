@@ -27,13 +27,14 @@ The gates were not changed after seeing any result.
 
 ## Runs
 
-Both runs: code at commit `bab616e`, network `net` (the AIDE500 Task 1 CNN, "A0"), Adam, lr 0.001,
-weight decay 0.0001, batch 128, 15 epochs, seed 42. Only the training data differs.
+Both runs: code at commit `0f14213`, network `net` (the AIDE500 Task 1 CNN, "A0"), Adam, lr 0.001,
+weight decay 0.0001, batch 128, 15 epochs, seed 42. Only the training data differs: each run records the
+dataset it really used (tag `dataset_version` and the DVC hash), independently of the pointer in that commit.
 
 | Run | Dataset (DVC hash) | Train patches | Best epoch (valid) | Valid macro-F1 | **Test macro-F1** | Test accuracy | Registered |
 | :-- | :-- | --: | :-: | :-: | :-: | :-: | :-- |
-| [`baseline-net-v1`](https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow/#/experiments/1/runs/94262327368246aea57aa184e2570ccd) | v1 (`83644199…`) | 5 619 | 13 | 0.8990 | **0.8899** | 0.8942 | version 2 |
-| [`candidate-net-v2`](https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow/#/experiments/1/runs/ef86246fc3ec43ecabf61d31747c26fc) | v2 (`e69680b0…`) | 10 605 | 13 | 0.9019 | **0.9441** | 0.9424 | version 3 |
+| [`baseline-net-v1`](https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow/#/experiments/1/runs/307f39b24719412f92c3a8a177eca46f) | v1 (`83644199…`) | 5 619 | 13 | 0.8990 | **0.8899** | 0.8942 | version 4 |
+| [`candidate-net-v2`](https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow/#/experiments/1/runs/65c538555a8b4bafbb30f71e0229b788) | v2 (`e69680b0…`) | 10 605 | 13 | 0.9019 | **0.9441** | 0.9424 | version 5 |
 
 Test F1 per rule:
 
@@ -49,11 +50,18 @@ Test F1 per rule:
 | Izhar Syafawi | 0.894 | 0.947 |
 
 More data (v2 = v1 + 682 new training pages) improves **every** rule; the rarest rule, Ikhfa Syafawi,
-gains the most (+0.086). Each run on DagsHub holds the confusion matrix (`confusion_matrix.png`), the
-per-rule report (`classification_report.json`), the per-epoch curves and the model.
+gains the most (+0.086). Each run on DagsHub is ONE run that holds the parameters, the tags (git SHA,
+dataset version, DVC hash), the per-epoch curves, the test metrics, the confusion matrix
+(`confusion_matrix.png`), the per-rule report (`classification_report.json`) and the registered model
+(YOLO + this CNN).
 
 Scoring the registered versions back from the registry (`python ml/evaluate.py --model-version N`, the
-path the CT workflow uses) gives the same numbers: version 2 → 0.8899, version 3 → 0.9441.
+path the CT workflow uses) gives the same numbers: version 4 → 0.8899, version 5 → 0.9441. Version 5 also
+works as the full app pipeline (YOLO + CNN): 18 rules found on `samples/page_2.jpg`.
+
+Training is reproducible: each run was done twice with the same code, data and seed and gave identical
+numbers at every epoch (the first pair of runs used two MLflow runs per training: one for training, one
+for registering; they were replaced by these single runs and deleted).
 
 ## The old champion (version 1) is not a valid reference
 
@@ -69,12 +77,12 @@ Applying the gates (`ml/decide.py`):
 
 | Candidate | Against | Result |
 | :-- | :-- | :-- |
-| Version 2 (v1 baseline, 0.8899) | no valid champion | **Rejected:** below the 0.90 floor |
-| Version 3 (v2 candidate, 0.9441) | no valid champion | **Approved:** first release, passes the floor |
+| Version 4 (v1 baseline, 0.8899) | no valid champion | **Rejected:** below the 0.90 floor |
+| Version 5 (v2 candidate, 0.9441) | no valid champion | **Approved:** first release, passes the floor |
 
-**Production model: version 3** (`net` trained on dataset v2). It is the only model that passes the floor on
+**Production model: version 5** (`net` trained on dataset v2). It is the only model that passes the floor on
 the honest test set, and it beats the v1 baseline by +0.054 macro-F1 with the same network and settings,
-which shows the effect of the new data. The promotion (tag `approved=true`, alias `champion` → 3, reload of
+which shows the effect of the new data. The promotion (tag `approved=true`, alias `champion` → 5, reload of
 the live app) is done by the continuous-training workflow.
 
 ### What we tried before falling back to this decision
@@ -95,6 +103,9 @@ on the test set. This check ran locally, without MLflow, because it was only a d
 
 ## Reproduce
 
-    git checkout data-v1 -- data/pages.dvc && dvc checkout      # or data-v2 / dev
+    git checkout data-v1 -- data/pages.dvc && dvc checkout      # or data-v2
     python ml/train.py --data data/pages --arch net --epochs 15 --register --yolo-weights <yolo .pt>
-    python ml/evaluate.py --data data/pages --model-version 3
+    python ml/evaluate.py --data data/pages --model-version 5
+    git checkout HEAD -- data/pages.dvc && dvc checkout         # back to the branch's version
+
+`git checkout <tag> -- data/pages.dvc` also stages the pointer: put it back (last line) before committing.
