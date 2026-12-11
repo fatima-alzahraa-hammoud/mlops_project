@@ -34,3 +34,6 @@ deploy/azure/.rendered-*.yaml
 
 # training outputs (models, metrics); MLflow keeps the real copies
 outputs/
+
+# CT and validation reports (also logged to MLflow / the workflow summary)
+reports/
