@@ -31,3 +31,6 @@ Thumbs.db
 
 # rendered Azure app definition (setup.sh)
 deploy/azure/.rendered-*.yaml
+
+# training outputs (models, metrics); MLflow keeps the real copies
+outputs/

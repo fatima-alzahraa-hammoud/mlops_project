@@ -61,9 +61,11 @@ def register_pipeline(name: str, architecture: str = "net", *, test_model: bool 
         json.dump(config, f, indent=2)
 
     if test_model:
-        torch.manual_seed(0)
-        cnn_path = os.path.join(tmp, "classifier.pth")
-        torch.save(build_model(architecture).state_dict(), cnn_path)
+        # fake detector (no YOLO weights needed); the CNN is the given one, or an untrained one
+        if not cnn_path:
+            torch.manual_seed(0)
+            cnn_path = os.path.join(tmp, "classifier.pth")
+            torch.save(build_model(architecture).state_dict(), cnn_path)
         artifacts = {"config": config_path, "classifier": cnn_path}
     else:
         if not (yolo_path and cnn_path):

@@ -5,3 +5,5 @@ pytest
 httpx
 ruff
 dvc[azure]>=3.55   # data versions (old DVC 1.x does not run on Python 3.14)
+scikit-learn       # metrics for training/evaluation (ml/train.py, ml/evaluate.py)
+matplotlib         # confusion matrix image
