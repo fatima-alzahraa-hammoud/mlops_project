@@ -23,6 +23,7 @@ from pathlib import Path
 
 import mlflow
 import torch
+import yaml
 from mlflow import MlflowClient
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
 
@@ -75,10 +76,16 @@ def resolve_version(name: str, version: str | None = None, alias: str | None = N
 
 def load_registered_classifier(name: str, version: str) -> tuple[torch.nn.Module, dict]:
     """The CNN inside a registered tajweed-pipeline version, rebuilt from its own artifacts."""
-    run_id = MlflowClient().get_model_version(name, version).run_id
-    folder = Path(mlflow.artifacts.download_artifacts(f"runs:/{run_id}/model/artifacts"))
-    config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    return load_state_dict_model(folder / "classifier.pth", config["architecture"]), config
+    # through the registry (models:/), not runs:/<run>/model: with MLflow 3 the model's files
+    # live with the logged model, and the runs:/ path fails on DagsHub's server
+    root = Path(mlflow.artifacts.download_artifacts(artifact_uri=f"models:/{name}/{version}"))
+    # files are found by ROLE (as the app's pyfunc does): MLflow keeps the original file names,
+    # e.g. version 1 holds "A0_baseline.pth", later versions "classifier.pth"
+    mlmodel = yaml.safe_load((root / "MLmodel").read_text(encoding="utf-8"))
+    files = {role: root / item["path"]
+             for role, item in mlmodel["flavors"]["python_function"]["artifacts"].items()}
+    config = json.loads(files["config"].read_text(encoding="utf-8"))
+    return load_state_dict_model(files["classifier"], config["architecture"]), config
 
 
 def main(argv=None) -> int:
