@@ -1,0 +1,6 @@
+[core]
+    remote = myazure
+    analytics = false
+['remote "myazure"']
+    url = azure://dvc
+    account_name = tajweeddvc9109cfbd
