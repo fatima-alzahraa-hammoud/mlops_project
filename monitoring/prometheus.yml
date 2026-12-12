@@ -1,0 +1,14 @@
+# Prometheus asks each target for GET /metrics every 5 seconds and stores the numbers as time series.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: app                   # the app of docker-compose.yml (local)
+    static_configs:
+      - targets: ["app:8000"]
+
+  - job_name: production            # the live app on Azure (needs a deployed version with /metrics)
+    scheme: https
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["tajweed-app.mangodune-41a35694.francecentral.azurecontainerapps.io"]
