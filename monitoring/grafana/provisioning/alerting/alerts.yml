@@ -1,0 +1,112 @@
+# Email alerts, provisioned at Grafana start-up. The SMTP account comes from .env (see MONITORING.md).
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: team-email
+    receivers:
+      - uid: team-email
+        type: email
+        settings:
+          addresses: ${ALERT_EMAIL}
+          singleEmail: true
+
+policies:
+  - orgId: 1
+    receiver: team-email
+    group_by: ["alertname", "job"]
+    group_wait: 30s
+    group_interval: 2m
+    repeat_interval: 4h
+
+groups:
+  - orgId: 1
+    name: tajweed-app
+    folder: Tajweed
+    interval: 30s
+    rules:
+      - uid: tajweed-api-down
+        title: API down
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "The app ({{ $labels.job }}) has not answered Prometheus for 1 minute."
+          description: "Check the container (docker compose ps / Azure revision status) and its logs."
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, expr: 'up{job=~"app|production"}', instant: true}
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+
+      - uid: tajweed-error-rate
+        title: High error rate on /predict
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "More than 5 % of /predict requests failed over the last 2 minutes ({{ $labels.job }})."
+          description: "Find the failing requests: search_logs.py --level warning, then follow one request_id."
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                100 * sum by (job) (rate(http_requests_total{path="/predict",status=~"4..|5.."}[2m]))
+                / sum by (job) (rate(http_requests_total{path="/predict"}[2m]))
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [5]}}]
+
+      - uid: tajweed-data-drift
+        title: Data drift
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "Feature {{ $labels.feature }} has drifted (PSI >= 0.20) for 2 minutes ({{ $labels.job }})."
+          description: >-
+            The pages users send no longer look like the training pages. Investigate first
+            (look at the pages, the drift panel and the logs); do NOT retrain automatically.
+            Retrain through the CT workflow only once a new, validated dataset version exists.
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model: {refId: A, expr: 'feature_drift', instant: true}
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0.1999]}}]
