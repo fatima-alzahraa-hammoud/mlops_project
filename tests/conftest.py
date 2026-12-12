@@ -24,6 +24,44 @@ from helpers import TEST_EXPERIMENT, register_test_model
 
 _counter = itertools.count(1)
 
+# ---------------------------------------------------------------- test layers
+# Every test gets exactly one layer marker, from this table, so `pytest -m unit` and
+# `pytest -m integration` together run every test. A new test file must be added here:
+# collection fails otherwise, so no test can silently drop out of CI.
+LAYERS = {
+    "test_core.py": "unit",
+    "test_promotion.py": "unit",
+    "test_data_validation.py": "unit",
+    "test_api.py": "integration",
+    "test_model_loading.py": "integration",
+    "test_ct.py": "integration",
+    "test_rollback.py": "integration",
+    "test_user_journey.py": "e2e",
+    # files with both kinds: the tests that use the registry are integration, the rest unit
+    "test_train_evaluate.py": ("unit", {
+        "test_run_logs_everything_and_registers_a_candidate",
+        "test_registered_version_scores_like_the_trained_model",
+        "test_one_run_per_training_when_registering",
+        "test_register_without_yolo_weights_is_refused"}),
+    "test_train_yolo.py": ("unit", {"test_log_run_makes_one_complete_mlflow_run"}),
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    unknown = set()
+    for item in items:
+        layer = LAYERS.get(item.path.name)
+        if layer is None:
+            unknown.add(item.path.name)
+            continue
+        if isinstance(layer, tuple):
+            default, integration_tests = layer
+            layer = "integration" if item.originalname in integration_tests else default
+        item.add_marker(getattr(pytest.mark, layer))
+    if unknown:
+        raise pytest.UsageError(f"no test layer for {sorted(unknown)}: "
+                                "add them to LAYERS in tests/conftest.py")
+
 
 @pytest.fixture(scope="session")
 def registry(tmp_path_factory):

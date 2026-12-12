@@ -7,7 +7,15 @@ import math
 
 import pytest
 
-from ml.decide import Gates, load_gates, promotion_decision, should_retrain
+from ml.decide import (
+    DetectorGates,
+    Gates,
+    load_detector_config,
+    load_gates,
+    new_detector_decision,
+    promotion_decision,
+    should_retrain,
+)
 
 GATES = Gates(metric="macro_f1", higher_is_better=True, quality_floor=0.90, min_improvement=0.005)
 
@@ -68,3 +76,32 @@ def test_should_retrain(new_data, champion_data, champion_score, retrain, reason
     decision = should_retrain(new_data, champion_data, champion_score, GATES)
     assert decision.accept is retrain
     assert reason in decision.reason
+
+
+# ---------- a new YOLO detector (params.yaml detector, ml/decide.py new_detector_decision) ----------
+DETECTOR = DetectorGates(metric="test_mAP50", quality_floor=0.55)
+
+
+def test_detector_gate_in_params_yaml_is_the_documented_one():
+    run_id, gates = load_detector_config()
+    assert gates == DETECTOR and isinstance(run_id, str)
+
+
+@pytest.mark.parametrize("detector, candidate, champion, promote, reason", [
+    (0.62, 0.935, 0.935, True, "no regression"),          # same CNN quality, good detector
+    (0.62, 0.931, 0.935, True, "no regression"),          # CNN 0.004 lower: within the tolerance
+    (0.55, 0.920, None, True, "passes the floor"),         # no valid champion: floors only
+    (0.62, 0.928, 0.935, False, "worse than champion"),    # CNN 0.007 lower: regression
+    (0.54, 0.950, 0.935, False, "detector floor"),         # detector below its floor
+    (None, 0.950, 0.935, False, "missing"),                # detector score not logged
+    (0.62, 0.890, 0.935, False, "quality floor"),          # CNN below its floor
+])
+def test_new_detector_decision(detector, candidate, champion, promote, reason):
+    decision = new_detector_decision(detector, candidate, champion, GATES, DETECTOR)
+    assert decision.accept is promote and reason in decision.reason
+
+
+def test_a_new_detector_triggers_retraining_even_on_the_same_dataset():
+    assert should_retrain("v2", "v2", 0.935, GATES).accept is False
+    decision = should_retrain("v2", "v2", 0.935, GATES, new_detector_run="abcdef1234")
+    assert decision.accept is True and "new detector" in decision.reason
