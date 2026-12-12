@@ -8,6 +8,7 @@ Endpoints
     GET  /ready         readiness: 200 only when the champion is loaded and warmed up
     POST /admin/reload  re-resolve the alias and load the new champion (needs ADMIN_TOKEN)
     GET  /samples       sample pages for the grader;  GET /samples/<name> one sample
+    GET  /metrics       Prometheus metrics: requests, latency, predictions, served version, drift
 
 All settings come from environment variables (twelve-factor, factor III):
     MLFLOW_TRACKING_URI  where the registry is            (default: sqlite:///mlflow.db, local only)
@@ -17,28 +18,39 @@ All settings come from environment variables (twelve-factor, factor III):
     MAX_UPLOAD_MB        largest accepted upload          (default: 10)
     MAX_IMAGE_SIDE       largest accepted width/height    (default: 4096)
     SAMPLES_DIR          folder with sample pages         (default: samples)
+    LOG_LEVEL            DEBUG, INFO, WARNING or ERROR    (default: INFO)
+    DRIFT_WINDOW         pages in the drift window        (default: 200)
+    DRIFT_EVERY          recompute the drift every N pages (default: 50)
+
+Logs are JSON lines on standard output, with a request_id per request (app/observability.py).
 
 Run locally:   uvicorn app.main:app --port 8000
 """
 
 import io
-import logging
 import os
 import secrets
 import threading
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
+from statistics import mean
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image
 
+# Ultralytics must never pip-install packages while serving: for a file that is not an image it
+# tried to install pi-heif, and each rejected upload took 20-30 s (found by the monitoring).
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
+from app import observability as obs
+from app.drift import DRIFT_THRESHOLD, DriftMonitor, load_reference, page_features
 from app.model_service import ModelService
 
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-log = logging.getLogger("tajweed.app")
+obs.configure_logging()
+log = obs.get_logger("tajweed.app")
 
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_FORMATS = {"JPEG", "PNG", "BMP", "WEBP"}
@@ -49,7 +61,7 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
     """Build the app. Tests pass their own service (with a test registry)."""
     if not os.environ.get("MLFLOW_TRACKING_URI"):
         os.environ["MLFLOW_TRACKING_URI"] = "sqlite:///mlflow.db"
-        log.warning("MLFLOW_TRACKING_URI not set, using the local sqlite:///mlflow.db")
+        log.warning("tracking_uri_not_set", using="sqlite:///mlflow.db")
 
     service = service or ModelService(os.environ.get("MODEL_NAME", "tajweed-pipeline"),
                                       os.environ.get("MODEL_ALIAS", "champion"))
@@ -57,11 +69,15 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
     max_upload = int(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024
     max_side = int(os.environ.get("MAX_IMAGE_SIDE", "4096"))
     samples_dir = Path(os.environ.get("SAMPLES_DIR", "samples"))
+    drift = DriftMonitor(load_reference(), window=int(os.environ.get("DRIFT_WINDOW", "200")),
+                         every=int(os.environ.get("DRIFT_EVERY", "50")), on_update=_publish_drift)
 
     @asynccontextmanager
     async def lifespan(_app):
         # Load in a background thread: the server starts at once, /health answers,
         # and /ready says 503 until the model is really able to predict.
+        log.info("app_starting", model_name=service.model_name, alias=service.alias,
+                 drift_reference=(drift.reference or {}).get("dataset_version"))
         if load_in_background:
             threading.Thread(target=service.load, daemon=True).start()
         else:
@@ -70,6 +86,8 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
 
     app = FastAPI(title="Tajweed rule detection", version="0.1.0", lifespan=lifespan)
     app.state.service = service
+    app.state.drift = drift
+    obs.install_request_observer(app)
 
     # ---------------- probes ----------------
     @app.get("/health")
@@ -84,6 +102,10 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
         if service.error:
             body["error"] = service.error
         return JSONResponse(body, status_code=200 if service.is_ready else 503)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics():
+        return obs.metrics_response(service)
 
     @app.get("/model-info")
     def model_info():
@@ -118,6 +140,7 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
                 # decode every pixel now: verify() only reads the header, so a cut-off
                 # JPEG would pass it and then crash inside the model with a 500
                 img.load()
+                features = page_features(img)
         except HTTPException:
             raise  # our own clear messages (format, size) pass through unchanged
         except Exception:
@@ -125,18 +148,31 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
             # server error. Not only PIL's own errors: ultralytics replaces Image.open
             # with a version that tries to import an optional HEIF plugin for unknown
             # files and raises ModuleNotFoundError when it is missing (found in Docker).
-            log.info("rejected an upload that is not a valid image", exc_info=True)
+            log.warning("upload_rejected", reason="not a valid image", size_bytes=len(data))
             raise HTTPException(400, "the file is not a valid image") from None
 
         start = time.time()
         detections, model = service.predict(data)
+        latency_ms = round(1000 * (time.time() - start), 1)
+        version = str(model.version)
+        rules = [d["rule"] for d in detections]
+        obs.PREDICTIONS.labels(version).inc()
+        obs.DETECTIONS_PER_PAGE.observe(len(detections))
+        for rule in rules:
+            obs.DETECTIONS.labels(rule, version).inc()
+        # what was predicted and how fast; never the image itself
+        log.info("prediction_made", model_version=version, n_detections=len(detections),
+                 rules=dict(Counter(rules)), mean_score=round(mean(d["score"] for d in detections), 4)
+                 if detections else None, latency_ms=latency_ms, image_width=width, image_height=height,
+                 **{k: round(v, 4) for k, v in features.items()})
+        drift.observe(features, rules)
         return {
             "model_name": model.name,
             "model_version": model.version,
             "image_size": [width, height],
             "n_detections": len(detections),
             "detections": detections,
-            "latency_ms": round(1000 * (time.time() - start), 1),
+            "latency_ms": latency_ms,
         }
 
     # ---------------- admin ----------------
@@ -148,6 +184,12 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
         if authorization is None or not secrets.compare_digest(authorization, expected):
             raise HTTPException(401, "invalid or missing token")
         result = service.reload()
+        obs.MODEL_RELOADS.labels("ok" if result["reloaded"] else "failed").inc()
+        if result["reloaded"]:
+            log.info("model_reloaded", previous_version=result["previous_version"],
+                     model_version=result["serving_version"])
+        else:
+            log.error("model_reload_failed", model_version=result["serving_version"], error=result["error"])
         return JSONResponse(result, status_code=200 if result["reloaded"] else 500)
 
     # ---------------- web page and samples ----------------
@@ -171,6 +213,13 @@ def create_app(service: ModelService | None = None, load_in_background: bool = T
         return FileResponse(samples_dir / name)
 
     return app
+
+
+def _publish_drift(values: dict) -> None:
+    for feature, value in values.items():
+        obs.FEATURE_DRIFT.labels(feature).set(value)
+    drifting = sorted(f for f, v in values.items() if v >= DRIFT_THRESHOLD)
+    (log.warning if drifting else log.info)("drift_updated", drifting=drifting, **values)
 
 
 app = create_app()

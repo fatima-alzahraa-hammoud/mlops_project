@@ -14,3 +14,5 @@ fastapi==0.165.0
 uvicorn==0.54.0
 python-multipart==0.0.34   # FastAPI needs it for file uploads
 pyyaml==6.0.3
+structlog==25.4.0          # JSON logs (app/observability.py)
+prometheus-client==0.22.1  # /metrics for Prometheus

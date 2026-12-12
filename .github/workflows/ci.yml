@@ -5,6 +5,12 @@
 #   test          unit tests, then integration tests (temporary MLflow registry)
 #   docker-smoke  builds the production image, then a smoke test (API) and an
 #                 end-to-end test (a real browser on the web page) against it
+#
+# Order (a small DAG, fastest check first):   lint ──┬──► test
+#                                                    └──► docker-smoke
+# Lint takes seconds; test and docker-smoke take minutes, so they start only once lint
+# passes (`needs: lint`). A lint error stops the run in about 20 s instead of wasting
+# minutes of tests and a Docker build. test and docker-smoke then run in parallel.
 name: CI
 
 on:
@@ -39,6 +45,7 @@ jobs:
 
   test:
     name: test
+    needs: lint            # start only after lint passed (fail fast)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +68,7 @@ jobs:
 
   docker-smoke:
     name: docker-smoke
+    needs: lint            # start only after lint passed (fail fast)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

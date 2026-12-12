@@ -54,9 +54,10 @@ CI tests do not use DagsHub: they run a temporary registry with a small test mod
 | `app/` | FastAPI app and web page |
 | `ml/` | Data (`build_dataset.py`, `validate_data.py`), CNN training and evaluation (`train.py`, `evaluate.py`), detector training (`train_yolo.py`, GPU, its own MLflow run), registration, gates (`decide.py`), continuous training (`ct.py`), rollback (`rollback.py`) |
 | `tests/` | Pytest suite, runs on a temporary MLflow registry with small test models |
-| `scripts/` | `smoke_test.py` (CI, staging, prod), local check scripts |
+| `scripts/` | `smoke_test.py` (CI, staging, prod), `replay.py` (traffic for monitoring), `search_logs.py` (search the JSON logs) |
 | `params.yaml` | Quality gates of the CNN (metric, floor, minimum improvement), the detector run CT uses and its gate, the data contract |
 | `.github/workflows/` | CI/CD and continuous training workflows |
+| `monitoring/`, `docker-compose.yml` | Prometheus and Grafana (dashboard, alert rules), provisioned from files |
 
 ## Branch flow
 
@@ -79,6 +80,13 @@ feature/<name> ──PR──► dev ──PR──► staging ──PR──►
 | `deploy.yml` | Push (merge) to `main`, or manual run | Build the image for the merged commit and push it to GHCR as `:sha-<commit>`, log in to Azure with OIDC (managed identity, no stored password), sync the app secrets, roll out a new revision of the Azure Container App `tajweed-app` with that image, wait until it is healthy (`/ready`), then smoke test the **live URL**: a real prediction served by the version the registry's `champion` alias points to |
 | `ct.yml` | Manual (`workflow_dispatch`; inputs: dataset version `v1`/`v2`, epochs, model name) | Continuous training (`ml/ct.py`): pull the DVC version from Azure and validate it (any error stops the run), score the champion (a champion not trained on one of our dataset versions is not a valid reference: first release), decide whether to train, train a candidate, apply the gates (floor 0.90, +0.005), promote it (`approved=true`, alias `champion`) or keep the champion and log why; when promoted, reload the live app, wait for the new version and smoke test it, and move the alias back if that fails |
 | `rollback.yml` | Manual (`workflow_dispatch`; inputs: version, reason) | Move `champion` to an earlier **approved** version (`ml/rollback.py`; unapproved versions are refused), reload the live app, wait for that version and smoke test it with a real prediction; undo the rollback if that check fails. See `DEPLOYMENT.md` |
+
+## Monitoring and logging (bonus)
+
+JSON logs with a request ID on every line, Prometheus metrics at `/metrics` (requests, latency,
+predictions per rule and per model version, served version, data drift), a Grafana dashboard and
+email alerts (API down, error rate, drift), all started with `docker compose up --build -d`.
+See [MONITORING.md](MONITORING.md): each part, its concept, and where to see the result.
 
 ## Testing
 

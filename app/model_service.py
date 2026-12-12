@@ -11,16 +11,16 @@ keeps serving the old model: a bad model change never takes the app down.
 """
 
 import io
-import logging
 import threading
 import time
 
 import pandas as pd
+import structlog
 from PIL import Image
 
 from tajweed.registry import LoadedModel, load_by_alias
 
-log = logging.getLogger("tajweed.model_service")
+log = structlog.get_logger("tajweed.model_service")
 
 
 def warmup_image_bytes() -> bytes:
@@ -49,8 +49,8 @@ class ModelService:
         result = loaded.model.predict(pd.DataFrame({"image": [warmup_image_bytes()]}))
         if not isinstance(result, list) or len(result) != 1:
             raise RuntimeError(f"warm-up prediction returned an unexpected result: {result!r}")
-        log.info("Loaded %s version %s (alias %s) in %.1f s",
-                 loaded.name, loaded.version, self.alias, time.time() - start)
+        log.info("model_loaded", model_name=loaded.name, model_version=str(loaded.version), alias=self.alias,
+                 load_seconds=round(time.time() - start, 1))
         return loaded
 
     def load(self) -> None:
@@ -61,7 +61,7 @@ class ModelService:
                 self._current = self._load_and_warm_up()
                 self.status, self.error = "ready", None
             except Exception as exc:  # any failure means "not ready"
-                log.exception("Model load failed")
+                log.exception("model_load_failed", model_name=self.model_name, alias=self.alias)
                 self.status, self.error = "failed", f"{type(exc).__name__}: {exc}"
 
     def reload(self) -> dict:
@@ -71,7 +71,7 @@ class ModelService:
             try:
                 new = self._load_and_warm_up()
             except Exception as exc:
-                log.exception("Reload failed, keeping version %s", old_version)
+                log.exception("model_reload_failed", kept_version=old_version)
                 if self._current is None:
                     self.status, self.error = "failed", f"{type(exc).__name__}: {exc}"
                 return {"reloaded": False, "error": f"{type(exc).__name__}: {exc}",
