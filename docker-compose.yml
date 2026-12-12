@@ -1,0 +1,53 @@
+# Local monitoring stack:  docker compose up --build -d
+#   app         the Tajweed app (same image as production), serving the champion from DagsHub
+#   prometheus  collects the metrics of the app (and of the live site) every 5 s   http://localhost:9090
+#   grafana     dashboard + email alerts, provisioned from monitoring/grafana        http://localhost:3000
+# Settings come from .env (never committed); see MONITORING.md.
+services:
+  app:
+    build: .
+    environment:
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-https://dagshub.com/fatima-alzahraa-hammoud/mlops_project.mlflow}
+      MLFLOW_TRACKING_USERNAME: ${MLFLOW_TRACKING_USERNAME:-}   # empty: anonymous read (public repo)
+      MLFLOW_TRACKING_PASSWORD: ${MLFLOW_TRACKING_PASSWORD:-}
+      MODEL_NAME: ${MODEL_NAME:-tajweed-pipeline}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}                             # set it to try /admin/reload
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DRIFT_WINDOW: ${DRIFT_WINDOW:-200}
+      DRIFT_EVERY: ${DRIFT_EVERY:-50}
+    ports:
+      - "8000:8000"
+    logging:                       # Docker keeps at most 3 files of 10 MB, the oldest deleted first
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    environment:
+      GF_SMTP_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"     # local stack: anyone on THIS computer can view (read-only)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SMTP_HOST: ${SMTP_HOST:-}
+      GF_SMTP_USER: ${SMTP_USER:-}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM:-alerts@example.com}
+      GF_SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Tajweed alerts}          # the sender's display name
+      ALERT_EMAIL: ${ALERT_EMAIL:-alerts@example.com}         # who receives the alert emails
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  grafana-data:

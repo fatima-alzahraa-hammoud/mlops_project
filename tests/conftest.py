@@ -32,6 +32,8 @@ LAYERS = {
     "test_core.py": "unit",
     "test_promotion.py": "unit",
     "test_data_validation.py": "unit",
+    "test_drift.py": "unit",
+    "test_observability.py": "integration",
     "test_api.py": "integration",
     "test_model_loading.py": "integration",
     "test_ct.py": "integration",
